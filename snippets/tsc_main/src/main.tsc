@@ -1,0 +1,759 @@
+;;;; differential geometry on a surface of two hills
+;
+; The surface M is the graph of
+;
+;   f(x, y) = 3 e^(-0.3 ((x - 2)^2 + (y - 1)^2)) + 2 e^(-0.2 ((x + 2)^2 + (y + 2)^2))
+;
+; inside R^3: a hill 3 high over (2, 1), and one 2 high over (-2, -2).
+;
+; The program shows:
+;   - a chart of M, and the chart's differential, which turns tangent
+;     vectors of M into arrows in R^3
+;   - the metric M inherits from R^3, and its Christoffel symbols
+;   - a one-form field: df, the differential of the height
+;   - two vector fields: grad f, which is df with its index raised by the
+;     metric, and a field along the contour lines
+;   - parallel transport of a tangent vector around a closed loop. The
+;     vector comes back turned by the total curvature inside the loop
+;     (Gauss-Bonnet).
+;
+; Notes on the language:
+;   - There is no exp or sqrt built-in, so the program writes its own
+;     (section 1 below).
+;   - Every number is an f64. No cast turns a u32 into an f64 yet
+;     (11.7.3), so a loop that needs a float counter keeps an f64 one.
+;   - A height function returns a Jet: its value with its first and second
+;     derivatives. The chart, metric, Christoffel symbols and curvature are
+;     all computed from it, so they work for any graph surface. terrain is
+;     the f above.
+
+;;; 1 numbers
+
+;: Returns x squared.
+;: param x: the number to square
+;: returns: x times x
+;: example:
+;:   (square 3.0)  ; returns 9.0
+(define square = {fn |x : f64 -> f64| (* x x)})
+
+;: Returns e to the power x, summed from its Taylor series.
+;: param x: the exponent, best kept between -0.5 and 0.5
+;: returns: the sum of x^n / n! for n from 0 to 20
+;: example:
+;:   (exp_series 0.0)  ; returns 1.0
+(define exp_series = {fn |x : f64 -> f64|
+    (loop |n : f64 = 1.0 term : f64 = 1.0 total : f64 = 1.0 -> f64|
+        (if (<= n 20.0)
+            (do
+                (let next_term = (/ (* term x) n))
+                (recur n = (+ n 1.0) term = next_term total = (+ total next_term)))
+            total))})
+
+;: Squares a number a given number of times.
+;: param x: the number to square
+;: param times: how many times to square it
+;: returns: x to the power 2^times
+;: example:
+;:   (repeat_square 3.0 2)  ; returns 81.0
+(define repeat_square = {fn |x : f64 times : u32 -> f64|
+    (if (== times 0_u32)
+        x
+        (recur x = (* x x) times = (- times 1_u32)))})
+
+;: Returns e to the power x.
+;: param x: the exponent
+;: returns: e^x. x is halved until it is small, the series is summed, and
+;: the result is squared once for each halving.
+;: example:
+;:   (exp 0.0)  ; returns 1.0
+;: example:
+;:   (exp -15.0)  ; type: f64
+(define exp = {fn |x : f64 -> f64|
+    (loop |r : f64 = x halvings : u32 = 0 -> f64|
+        (if (> (abs r) 0.5)
+            (recur r = (/ r 2.0) halvings = (+ halvings 1_u32))
+            (repeat_square (exp_series r) halvings)))})
+
+;: Returns the square root of x, by Newton's method.
+;: param x: the number to take the root of
+;: returns: the y at least 0 with y * y = x, to within rounding
+;: panics: when x is negative
+;: example:
+;:   (sqrt 4.0)  ; returns 2.0
+;: example:
+;:   (sqrt -1.0)  ; panics: sqrt of a negative number
+(define sqrt = {fn |x : f64 -> f64| (do
+    (assert (>= x 0.0) "sqrt of a negative number")
+    (loop |guess : f64 = (max x 1.0) i : u32 = 0 -> f64|
+        (if (< i 60_u32)
+            (recur guess = (/ (+ guess (/ x guess)) 2.0) i = (+ i 1_u32))
+            guess)))})
+
+;: A turn of the plane, given by the cosine and sine of its angle.
+;: field cos: the cosine of the angle
+;: field sin: the sine of the angle
+(struct Rotation |cos : f64 sin : f64|)
+
+;: Returns the turn by an angle, summed from the series of e^(i angle).
+;: param angle: the angle, in radians, best kept between -4 and 4
+;: returns: the turn, counterclockwise for a positive angle
+;: example:
+;:   (turn_by 0.0)  ; returns (Rotation cos = 1.0 sin = 0.0)
+(define turn_by = {fn |angle : f64 -> Rotation|
+    (loop |
+        n        : f64 = 1.0
+        re       : f64 = 1.0
+        im       : f64 = 0.0
+        total_re : f64 = 1.0
+        total_im : f64 = 0.0
+        -> Rotation|
+        (if (<= n 40.0)
+            (do
+                ;; the next term is this one times i angle / n
+                (let next_re = (/ (* (neg im) angle) n))
+                (let next_im = (/ (* re angle) n))
+                (recur
+                    n = (+ n 1.0)
+                    re = next_re
+                    im = next_im
+                    total_re = (+ total_re next_re)
+                    total_im = (+ total_im next_im)))
+            (Rotation cos = total_re sin = total_im)))})
+
+;;; 2 points, vectors and covectors
+
+;: A point of M, named by its coordinates in a chart.
+;: field x: the first coordinate
+;: field y: the second coordinate
+(struct Coord |x : f64 y : f64|)
+
+;: A point or an arrow in R^3, the space M sits in.
+;: field x: the first coordinate
+;: field y: the second coordinate
+;: field z: the height
+(struct Ambient |x : f64 y : f64 z : f64|)
+
+;: A tangent vector of M, in a chart's basis: along_x times d/dx plus
+;: along_y times d/dy.
+;: field along_x: the component along d/dx
+;: field along_y: the component along d/dy
+(struct Tangent |along_x : f64 along_y : f64|)
+
+;: A covector of M, the value of a one-form at one point, in a chart's
+;: dual basis: dx times the one-form dx plus dy times the one-form dy.
+;: field dx: the component along dx
+;: field dy: the component along dy
+(struct Covector |dx : f64 dy : f64|)
+
+;: Returns the sum of two tangent vectors.
+;: param v: the first vector
+;: param w: the second vector
+;: returns: v + w, component by component
+;: example:
+;:   (let v = (Tangent along_x = 1.0 along_y = 2.0))
+;:   (add_tangents v v)  ; returns (Tangent along_x = 2.0 along_y = 4.0)
+(define add_tangents = {fn |v : Tangent w : Tangent -> Tangent|
+    (Tangent
+        along_x = (+ v.along_x w.along_x)
+        along_y = (+ v.along_y w.along_y))})
+
+;: Returns a tangent vector times a number.
+;: param c: the number to scale by
+;: param v: the vector to scale
+;: returns: c v, component by component
+;: example:
+;:   (scale_tangent 2.0 (Tangent along_x = 1.0 along_y = -3.0))
+;:       ; returns (Tangent along_x = 2.0 along_y = -6.0)
+(define scale_tangent = {fn |c : f64 v : Tangent -> Tangent|
+    (Tangent along_x = (* c v.along_x) along_y = (* c v.along_y))})
+
+;: Returns a covector applied to a tangent vector. This is what a one-form
+;: does at each point: it eats a vector and returns a number.
+;: param form: the covector
+;: param v: the tangent vector, at the same point
+;: returns: form(v)
+;: example:
+;:   (apply_form (Covector dx = 1.0 dy = 2.0) (Tangent along_x = 3.0 along_y = 4.0))
+;:       ; returns 11.0
+(define apply_form = {fn |form : Covector v : Tangent -> f64|
+    (+ (* form.dx v.along_x) (* form.dy v.along_y))})
+
+;;; 3 the surface
+
+;: The value of a height function at a point, with its first and second
+;: partial derivatives there.
+;: field value: the height
+;: field dx: the first derivative along x
+;: field dy: the first derivative along y
+;: field dxx: the second derivative along x
+;: field dxy: the mixed second derivative, along x and y
+;: field dyy: the second derivative along y
+(struct Jet |
+    value : f64
+    dx    : f64
+    dy    : f64
+    dxx   : f64
+    dxy   : f64
+    dyy   : f64|)
+
+;: Returns the sum of two jets, the jet of the sum of their functions.
+;: param a: the first jet
+;: param b: the second jet
+;: returns: a + b, part by part
+;: example:
+;:   (let j = (Jet value = 1.0 dx = 0.0 dy = 0.0 dxx = 0.0 dxy = 0.0 dyy = 0.0))
+;:   (Jet.value (add_jets j j))  ; returns 2.0
+(define add_jets = {fn |a : Jet b : Jet -> Jet|
+    (Jet
+        value = (+ a.value b.value)
+        dx = (+ a.dx b.dx)
+        dy = (+ a.dy b.dy)
+        dxx = (+ a.dxx b.dxx)
+        dxy = (+ a.dxy b.dxy)
+        dyy = (+ a.dyy b.dyy))})
+
+;: Returns a Gaussian hill, as a height function with its derivatives.
+;: param amplitude: the height of the top
+;: param rate: how fast the hill falls away; the larger, the narrower
+;: param center: the coordinates of the top
+;: returns: the function that takes p to
+;: amplitude e^(-rate |p - center|^2), with its derivatives
+;: example:
+;:   (let top = (Coord x = 2.0 y = 1.0))
+;:   (Jet.value ({bump 3.0 0.3 top} top))  ; returns 3.0
+(define bump = {fn |amplitude : f64 rate : f64 center : Coord -> [Coord -> Jet]|
+    {fn |p : Coord -> Jet| (do
+        (let u = (- p.x center.x))
+        (let w = (- p.y center.y))
+        (let e = (* amplitude (exp (* (neg rate) (+ (square u) (square w))))))
+        (let two_k = (* 2.0 rate))
+        (let four_k_squared = (square two_k))
+        (Jet
+            value = e
+            dx = (* (neg two_k) (* u e))
+            dy = (* (neg two_k) (* w e))
+            dxx = (* e (- (* four_k_squared (square u)) two_k))
+            dxy = (* e (* four_k_squared (* u w)))
+            dyy = (* e (- (* four_k_squared (square w)) two_k))))}})
+
+;: Returns the sum of two height functions.
+;: param first: one height function
+;: param second: the other
+;: returns: the function that takes p to first(p) + second(p), with the
+;: derivatives added too
+;: example:
+;:   (Jet.value ({sum_heights terrain terrain} (Coord x = 0.0 y = 0.0)))  ; type: f64
+(define sum_heights = {fn |first : [Coord -> Jet] second : [Coord -> Jet] -> [Coord -> Jet]|
+    {fn |p : Coord -> Jet| (add_jets (first p) (second p))}})
+
+;: The height function f of M: a hill 3 high over (2, 1), and one 2 high
+;: over (-2, -2).
+;: param 1: the point to measure at
+;: returns: f at that point, with its derivatives
+;: example:
+;:   (Jet.value (terrain (Coord x = 2.0 y = 1.0)))  ; type: f64; about 3.0135
+(define terrain : [Coord -> Jet] = {sum_heights
+    {bump 3.0 0.3 (Coord x = 2.0 y = 1.0)}
+    {bump 2.0 0.2 (Coord x = -2.0 y = -2.0)}})
+
+;;; 4 the chart
+
+;: A chart of M: it names each point of a part of M by two coordinates.
+;: field name: what the chart is called, for printing
+;: field point: the point of M with the given coordinates
+;: field coords: the coordinates of a point of M
+;: field push: the chart's differential: the arrow in R^3 that a tangent
+;: vector at the given point stands for
+(struct Chart |
+    name   : string
+    point  : [Coord -> Ambient]
+    coords : [Ambient -> Coord]
+    push   : [Coord Tangent -> Ambient]|)
+
+;: Returns the chart of a graph surface that names each point by the point
+;: of the plane straight below it. One such chart covers the whole surface.
+;: param height: the height function whose graph is the surface
+;: returns: the chart that names (x, y, height(x, y)) by (x, y)
+;: example:
+;:   (let chart = (graph_chart terrain))
+;:   (chart.coords (chart.point (Coord x = 1.0 y = 2.0)))  ; returns (Coord x = 1.0 y = 2.0)
+(define graph_chart = {fn |height : [Coord -> Jet] -> Chart|
+    (Chart
+        name = "the graph chart"
+        point = {fn |p : Coord -> Ambient| (Ambient x = p.x y = p.y z = (Jet.value (height p)))}
+        coords = {fn |q : Ambient -> Coord| (Coord x = q.x y = q.y)}
+        push = {fn |p : Coord v : Tangent -> Ambient| (do
+            (let j = (height p))
+            (Ambient
+                x = v.along_x
+                y = v.along_y
+                z = (+ (* j.dx v.along_x) (* j.dy v.along_y))))})})
+
+;;; 5 the metric
+
+;: The metric at a point of M: a symmetric 2 by 2 matrix in a chart's
+;: basis.
+;: field xx: g(d/dx, d/dx)
+;: field xy: g(d/dx, d/dy), which is also g(d/dy, d/dx)
+;: field yy: g(d/dy, d/dy)
+(struct Metric |xx : f64 xy : f64 yy : f64|)
+
+;: Returns the metric that a graph surface inherits from R^3, at a point.
+;: param height: the height function whose graph is the surface
+;: param p: the point
+;: returns: the dot products in R^3 of the chart's basis vectors at p,
+;: which for a graph are 1 + f_x^2, f_x f_y and 1 + f_y^2
+;: example:
+;:   (metric_at terrain (Coord x = 1.0 y = 0.0))  ; type: Metric
+(define metric_at = {fn |height : [Coord -> Jet] p : Coord -> Metric| (do
+    (let j = (height p))
+    (Metric
+        xx = (+ 1.0 (square j.dx))
+        xy = (* j.dx j.dy)
+        yy = (+ 1.0 (square j.dy))))})
+
+;: Returns the determinant of a metric.
+;: param g: the metric
+;: returns: g.xx g.yy - g.xy^2; its square root is the area of the
+;: parallelogram spanned by d/dx and d/dy
+;: example:
+;:   (determinant (Metric xx = 2.0 xy = 1.0 yy = 3.0))  ; returns 5.0
+(define determinant = {fn |g : Metric -> f64|
+    (- (* g.xx g.yy) (square g.xy))})
+
+;: Returns the inner product of two tangent vectors under a metric.
+;: param g: the metric at the vectors' point
+;: param v: the first vector
+;: param w: the second vector
+;: returns: g(v, w)
+;: example:
+;:   (let flat_plane = (Metric xx = 1.0 xy = 0.0 yy = 1.0))
+;:   (let v = (Tangent along_x = 3.0 along_y = 4.0))
+;:   (inner flat_plane v v)  ; returns 25.0
+(define inner = {fn |g : Metric v : Tangent w : Tangent -> f64| (do
+    (let part_xx = (* g.xx (* v.along_x w.along_x)))
+    (let part_xy = (* g.xy (+ (* v.along_x w.along_y) (* v.along_y w.along_x))))
+    (let part_yy = (* g.yy (* v.along_y w.along_y)))
+    (+ (+ part_xx part_xy) part_yy))})
+
+;: Returns the length of a tangent vector under a metric.
+;: param g: the metric at the vector's point
+;: param v: the vector
+;: returns: the square root of g(v, v)
+;: example:
+;:   (norm (Metric xx = 1.0 xy = 0.0 yy = 1.0) (Tangent along_x = 3.0 along_y = 4.0))
+;:       ; returns 5.0
+(define norm = {fn |g : Metric v : Tangent -> f64| (sqrt (inner g v v))})
+
+;: Returns the covector that a tangent vector stands for under a metric:
+;: the one that takes each w to g(v, w). This lowers the index.
+;: param g: the metric at the vector's point
+;: param v: the vector
+;: returns: g(v, -) as a covector
+;: example:
+;:   (flat (Metric xx = 2.0 xy = 0.0 yy = 3.0) (Tangent along_x = 1.0 along_y = 1.0))
+;:       ; returns (Covector dx = 2.0 dy = 3.0)
+(define flat = {fn |g : Metric v : Tangent -> Covector|
+    (Covector
+        dx = (+ (* g.xx v.along_x) (* g.xy v.along_y))
+        dy = (+ (* g.xy v.along_x) (* g.yy v.along_y)))})
+
+;: Returns the tangent vector that a covector stands for under a metric:
+;: the v with g(v, w) = form(w) for every w. This raises the index, and
+;: undoes flat.
+;: param g: the metric at the covector's point
+;: param form: the covector
+;: returns: the vector g^-1 form
+;: example:
+;:   (sharp (Metric xx = 1.0 xy = 0.0 yy = 1.0) (Covector dx = 1.0 dy = 2.0))
+;:       ; returns (Tangent along_x = 1.0 along_y = 2.0)
+(define sharp = {fn |g : Metric form : Covector -> Tangent| (do
+    (let det = (determinant g))
+    (Tangent
+        along_x = (/ (- (* g.yy form.dx) (* g.xy form.dy)) det)
+        along_y = (/ (- (* g.xx form.dy) (* g.xy form.dx)) det)))})
+
+;;; 6 one-forms and vector fields
+; A one-form field has type [Coord -> Covector], and a vector field has type
+; [Coord -> Tangent]: each takes a point of M, in chart coordinates, to a
+; covector or a vector there.
+
+;: Returns the one-form df of a height function f: at each point p, the
+;: covector f_x(p) dx + f_y(p) dy.
+;: param height: the height function f
+;: returns: the one-form field df
+;: example:
+;:   (let df = {differential terrain})
+;:   (df (Coord x = 1.0 y = 0.0))  ; type: Covector
+(define differential = {fn |height : [Coord -> Jet] -> [Coord -> Covector]|
+    {fn |p : Coord -> Covector| (do
+        (let j = (height p))
+        (Covector dx = j.dx dy = j.dy))}})
+
+;: Returns the gradient of a height function f as a vector field on its
+;: graph: df with its index raised by the metric. It points straight
+;: uphill, and its length is the slope.
+;: param height: the height function f
+;: returns: the vector field grad f
+;: example:
+;:   (let uphill = {gradient_field terrain})
+;:   (uphill (Coord x = 1.0 y = 0.0))  ; type: Tangent
+(define gradient_field = {fn |height : [Coord -> Jet] -> [Coord -> Tangent]|
+    {fn |p : Coord -> Tangent|
+        (sharp (metric_at height p) ({differential height} p))}})
+
+;: Returns a vector field along the contour lines of a height function f:
+;: the field -f_y d/dx + f_x d/dy, on which df is 0.
+;: param height: the height function f
+;: returns: the vector field, which goes counterclockwise around a hilltop
+;: example:
+;:   (let level = {contour_field terrain})
+;:   (level (Coord x = 1.0 y = 0.0))  ; type: Tangent
+(define contour_field = {fn |height : [Coord -> Jet] -> [Coord -> Tangent]|
+    {fn |p : Coord -> Tangent| (do
+        (let j = (height p))
+        (Tangent along_x = (neg j.dy) along_y = j.dx))}})
+
+;;; 7 curvature
+
+;: The Christoffel symbols of a metric at a point, in a chart's basis.
+;: Gamma^k_ij is symmetric in i and j, so six numbers hold all eight.
+;: field x_xx: Gamma^x_xx
+;: field x_xy: Gamma^x_xy, which is also Gamma^x_yx
+;: field x_yy: Gamma^x_yy
+;: field y_xx: Gamma^y_xx
+;: field y_xy: Gamma^y_xy, which is also Gamma^y_yx
+;: field y_yy: Gamma^y_yy
+(struct Christoffel |
+    x_xx : f64
+    x_xy : f64
+    x_yy : f64
+    y_xx : f64
+    y_xy : f64
+    y_yy : f64|)
+
+;: Returns the Christoffel symbols of the metric a graph surface inherits
+;: from R^3, at a point. For a graph they are Gamma^k_ij = f_k f_ij / W,
+;: where W = 1 + f_x^2 + f_y^2.
+;: param height: the height function f whose graph is the surface
+;: param p: the point
+;: returns: the Christoffel symbols at p
+;: example:
+;:   (christoffel_at terrain (Coord x = 1.0 y = 0.0))  ; type: Christoffel
+(define christoffel_at = {fn |height : [Coord -> Jet] p : Coord -> Christoffel| (do
+    (let j = (height p))
+    (let w = (+ 1.0 (+ (square j.dx) (square j.dy))))
+    (let over_x = (/ j.dx w))
+    (let over_y = (/ j.dy w))
+    (Christoffel
+        x_xx = (* over_x j.dxx)
+        x_xy = (* over_x j.dxy)
+        x_yy = (* over_x j.dyy)
+        y_xx = (* over_y j.dxx)
+        y_xy = (* over_y j.dxy)
+        y_yy = (* over_y j.dyy)))})
+
+;: Returns Gamma(u, v), the vector whose component k is Gamma^k_ij u^i v^j.
+;: param c: the Christoffel symbols at the vectors' point
+;: param u: the first vector, usually a velocity
+;: param v: the second vector, usually the one being transported
+;: returns: Gamma(u, v)
+;: example:
+;:   (let c = (Christoffel x_xx = 1.0 x_xy = 0.0 x_yy = 0.0 y_xx = 0.0 y_xy = 0.0 y_yy = 2.0))
+;:   (let v = (Tangent along_x = 1.0 along_y = 1.0))
+;:   (connection_term c v v)  ; returns (Tangent along_x = 1.0 along_y = 2.0)
+(define connection_term = {fn |c : Christoffel u : Tangent v : Tangent -> Tangent| (do
+    (let xx = (* u.along_x v.along_x))
+    (let xy = (+ (* u.along_x v.along_y) (* u.along_y v.along_x)))
+    (let yy = (* u.along_y v.along_y))
+    (Tangent
+        along_x = (+ (+ (* c.x_xx xx) (* c.x_xy xy)) (* c.x_yy yy))
+        along_y = (+ (+ (* c.y_xx xx) (* c.y_xy xy)) (* c.y_yy yy))))})
+
+;: Returns the Gaussian curvature of a graph surface at a point.
+;: param height: the height function f whose graph is the surface
+;: param p: the point
+;: returns: (f_xx f_yy - f_xy^2) / W^2, where W = 1 + f_x^2 + f_y^2. It is
+;: positive where the surface bends like a sphere, and negative where it
+;: bends like a saddle.
+;: example:
+;:   (> (gaussian_curvature terrain (Coord x = 2.0 y = 1.0)) 0.0)  ; returns true
+(define gaussian_curvature = {fn |height : [Coord -> Jet] p : Coord -> f64| (do
+    (let j = (height p))
+    (let w = (+ 1.0 (+ (square j.dx) (square j.dy))))
+    (/ (- (* j.dxx j.dyy) (square j.dxy)) (square w)))})
+
+;: Returns the Gaussian curvature of a graph surface times its area
+;: element, as a function on the chart. Its integral over a region is the
+;: region's total curvature.
+;: param height: the height function whose graph is the surface
+;: returns: the function that takes p to K(p) times the square root of
+;: the metric's determinant at p
+;: example:
+;:   (let density = {curvature_density terrain})
+;:   (density (Coord x = 2.0 y = 1.0))  ; type: f64
+(define curvature_density = {fn |height : [Coord -> Jet] -> [Coord -> f64]|
+    {fn |p : Coord -> f64|
+        (* (gaussian_curvature height p) (sqrt (determinant (metric_at height p))))}})
+
+;: Returns the sum of a function at the midpoints of the cells of one
+;: column.
+;: param density: the function to sum
+;: param x: the column's x coordinate
+;: param low: the y coordinate where the column starts
+;: param high: the y coordinate where it ends
+;: param depth: how far each cell reaches along y
+;: returns: the sum, with no factor for the cells' size
+;: example:
+;:   (column_sum {fn |_ : Coord -> f64| 1.0} 0.0 0.0 1.0 0.25)  ; returns 4.0
+(define column_sum = {fn |density : [Coord -> f64] x : f64 low : f64 high : f64 depth : f64 -> f64|
+    (loop |y : f64 = (+ low (/ depth 2.0)) total : f64 = 0.0 -> f64|
+        (if (< y high)
+            (recur y = (+ y depth) total = (+ total (density (Coord x = x y = y))))
+            total))})
+
+;: Returns the integral of a function over a rectangle of the chart, by the
+;: midpoint rule.
+;: param density: the function to integrate
+;: param low: the corner of the rectangle with the smallest coordinates
+;: param high: the opposite corner
+;: param cells: how many cells each side is cut into; an f64, since no
+;: cast turns a u32 into an f64 yet
+;: default cells: 100 by 100 cells
+;: returns: the integral, approximately
+;: example:
+;:   (let one = {fn |_ : Coord -> f64| 1.0})
+;:   (integrate one (Coord x = 0.0 y = 0.0) (Coord x = 2.0 y = 3.0) 4.0)  ; returns 6.0
+(define integrate = {fn |density : [Coord -> f64] low : Coord high : Coord cells : f64 = 100.0 -> f64| (do
+    (let width = (/ (- high.x low.x) cells))
+    (let depth = (/ (- high.y low.y) cells))
+    (let cell_area = (* width depth))
+    (loop |x : f64 = (+ low.x (/ width 2.0)) total : f64 = 0.0 -> f64|
+        (if (< x high.x)
+            (recur
+                x = (+ x width)
+                total = (+ total (* cell_area (column_sum density x low.y high.y depth))))
+            total)))})
+
+;;; 8 parallel transport
+; A vector V is parallel along a curve c when its covariant derivative is
+; 0, which in a chart reads
+;
+;   dV^k/dt = -Gamma^k_ij(c(t)) c'^i(t) V^j(t)
+;
+; transport solves this equation step by step. The metric's length of V
+; stays the same all the way, which the program checks.
+
+;: A curve in M, given in a chart's coordinates for t from 0 to 1.
+;: field at: the point at time t
+;: field velocity: the curve's velocity at time t
+(struct Curve |
+    at       : [f64 -> Coord]
+    velocity : [f64 -> Tangent]|)
+
+;: Returns the straight segment between two points of the chart.
+;: param from: where the segment starts, at t = 0
+;: param to: where it ends, at t = 1
+;: returns: the curve from + t (to - from)
+;: example:
+;:   (let s = (segment (Coord x = 0.0 y = 0.0) (Coord x = 2.0 y = 4.0)))
+;:   (s.at 0.5)  ; returns (Coord x = 1.0 y = 2.0)
+(define segment = {fn |from : Coord to : Coord -> Curve| (do
+    (let along_x = (- to.x from.x))
+    (let along_y = (- to.y from.y))
+    (Curve
+        at = {fn |t : f64 -> Coord| (Coord
+            x = (+ from.x (* t along_x))
+            y = (+ from.y (* t along_y)))}
+        velocity = {fn |_ : f64 -> Tangent| (Tangent along_x = along_x along_y = along_y)}))})
+
+;: Returns how fast a parallel vector changes along a curve.
+;: param height: the height function whose graph is the surface
+;: param curve: the curve
+;: param t: the time
+;: param v: the vector at time t
+;: returns: dV/dt = -Gamma(c'(t), v) at c(t)
+;: example:
+;:   (let s = (segment (Coord x = 0.0 y = 1.0) (Coord x = 2.0 y = 1.0)))
+;:   (transport_rate terrain s 0.5 (Tangent along_x = 0.0 along_y = 1.0))  ; type: Tangent
+(define transport_rate = {fn |height : [Coord -> Jet] curve : Curve t : f64 v : Tangent -> Tangent|
+    (scale_tangent -1.0 (connection_term
+        (christoffel_at height (curve.at t))
+        (curve.velocity t)
+        v))})
+
+;: Returns a vector one step further along a curve, by one step of the
+;: fourth-order Runge-Kutta method.
+;: param height: the height function whose graph is the surface
+;: param curve: the curve
+;: param t: the time at the start of the step
+;: param step: how far t moves
+;: param v: the vector at time t
+;: returns: the vector at time t + step
+;: example:
+;:   (let s = (segment (Coord x = 0.0 y = 1.0) (Coord x = 2.0 y = 1.0)))
+;:   (transport_step terrain s 0.0 0.01 (Tangent along_x = 0.0 along_y = 1.0))  ; type: Tangent
+(define transport_step = {fn |height : [Coord -> Jet] curve : Curve t : f64 step : f64 v : Tangent -> Tangent| (do
+    (let half = (/ step 2.0))
+    (let k1 = (transport_rate height curve t v))
+    (let k2 = (transport_rate height curve (+ t half) (add_tangents v (scale_tangent half k1))))
+    (let k3 = (transport_rate height curve (+ t half) (add_tangents v (scale_tangent half k2))))
+    (let k4 = (transport_rate height curve (+ t step) (add_tangents v (scale_tangent step k3))))
+    (let slope = (add_tangents
+        (add_tangents k1 k4)
+        (scale_tangent 2.0 (add_tangents k2 k3))))
+    (add_tangents v (scale_tangent (/ step 6.0) slope)))})
+
+;: Returns a tangent vector carried by parallel transport along a curve,
+;: from t = 0 to t = 1.
+;: param height: the height function whose graph is the surface
+;: param curve: the curve
+;: param start: the vector at the curve's start
+;: param step: how far t moves in one step; 1 should be a whole multiple of
+;: it
+;: default step: 400 steps from t = 0 to t = 1
+;: returns: the vector at the curve's end
+;: example:
+;:   (let s = (segment (Coord x = 0.0 y = 1.0) (Coord x = 2.0 y = 1.0)))
+;:   (transport terrain s (Tangent along_x = 0.0 along_y = 1.0))  ; type: Tangent
+(define transport = {fn |height : [Coord -> Jet] curve : Curve start : Tangent step : f64 = 0.0025 -> Tangent|
+    (loop |t : f64 = 0.0 v : Tangent = start -> Tangent|
+        (if (< (+ t (/ step 2.0)) 1.0)
+            (recur t = (+ t step) v = (transport_step height curve t step v))
+            v))})
+
+;: Returns a tangent vector carried by parallel transport along a path of
+;: curves, one after the other. Each curve should start where the one
+;: before it ends.
+;: param height: the height function whose graph is the surface
+;: param path: the curves, in order
+;: param start: the vector at the start of the first curve
+;: returns: the vector at the end of the last curve, or start when path is
+;: empty
+;: example:
+;:   (let v = (Tangent along_x = 1.0 along_y = 0.0))
+;:   (transport_along terrain (list [Curve]) v)  ; returns (Tangent along_x = 1.0 along_y = 0.0)
+(define transport_along = {fn |height : [Coord -> Jet] path : [List Curve] start : Tangent -> Tangent|
+    (loop |i : usize = 0 v : Tangent = start -> Tangent|
+        (match (get path i)
+            (Option.Some value = curve) => (recur i = (+ i 1_usize) v = (transport height curve v))
+            (Option.None)               => v))})
+
+;: Returns the turn that takes the direction of one tangent vector to the
+;: direction of another at the same point, counterclockwise as seen from
+;: above.
+;: param g: the metric at the vectors' point
+;: param from: the first vector
+;: param to: the second vector
+;: returns: the turn, with the angle measured by the metric
+;: example:
+;:   (rotation_between
+;:       (Metric xx = 1.0 xy = 0.0 yy = 1.0)
+;:       (Tangent along_x = 1.0 along_y = 0.0)
+;:       (Tangent along_x = 0.0 along_y = 1.0))  ; returns (Rotation cos = 0.0 sin = 1.0)
+(define rotation_between = {fn |g : Metric from : Tangent to : Tangent -> Rotation| (do
+    (let lengths = (* (norm g from) (norm g to)))
+    (let cross = (- (* from.along_x to.along_y) (* from.along_y to.along_x)))
+    (Rotation
+        cos = (/ (inner g from to) lengths)
+        sin = (/ (* (sqrt (determinant g)) cross) lengths)))})
+
+;;; 9 the program
+
+;: Returns the text of three numbers, as a point or an arrow in R^3.
+;: param a: the first number
+;: param b: the second number
+;: param c: the third number
+;: returns: "(a, b, c)"
+;: example:
+;:   (triple_text 1.0 2.0 3.0)  ; type: string
+(define triple_text = {fn |a : f64 b : f64 c : f64 -> string|
+    (`(${a}, ${b}, ${c})` (to_string a) (to_string b) (to_string c))})
+
+;: Prints the chart, a one-form and two vector fields at the point (1, 0)
+;: of M, then carries a vector by parallel transport around a square on the
+;: tall hill, and compares its turn with the curvature inside the square.
+;: returns: ()
+;: example:
+;:   (main)  ; prints: the report written out in main's comments
+(define main = {fn |-> Unit| (do
+    (let chart = (graph_chart terrain))
+    (let df = {differential terrain})
+    (let uphill = {gradient_field terrain})
+    (let level = {contour_field terrain})
+    (let p = (Coord x = 1.0 y = 0.0))
+    (let g = (metric_at terrain p))
+
+    ;; the chart: coordinates to a point of M, and back
+    (print (`chart: ${name}` chart.name))
+    (let q = (chart.point p))
+    (print (`(1, 0) names the point ${point}` (triple_text q.x q.y q.z)))
+        ; prints: (1, 0) names the point (1.0, 0.0, 1.79498...)
+    (let back = (chart.coords q))
+    (print (`whose coordinates are (${x}, ${y})` (to_string back.x) (to_string back.y)))
+        ; prints: whose coordinates are (1.0, 0.0)
+
+    ;; the one-form df, applied to the coordinate vector d/dx
+    (let slope = (df p))
+    (let east = (Tangent along_x = 1.0 along_y = 0.0))
+    (print (`df = ${a} dx + ${b} dy` (to_string slope.dx) (to_string slope.dy)))
+        ; prints: df = 0.80960... dx + 0.86902... dy
+    (print (`df(d/dx) = ${v}` (to_string (apply_form slope east))))
+        ; prints: df(d/dx) = 0.80960..., the slope going east
+
+    ;; the gradient field, in the chart and as an arrow in R^3
+    (let up = (uphill p))
+    (print (`grad f = ${a} d/dx + ${b} d/dy` (to_string up.along_x) (to_string up.along_y)))
+        ; prints: grad f = 0.33584... d/dx + 0.36049... d/dy
+    (let arrow = (chart.push p up))
+    (print (`which is the arrow ${arrow} in R^3` (triple_text arrow.x arrow.y arrow.z)))
+        ; prints: which is the arrow (0.33584..., 0.36049..., 0.58517...) in R^3
+
+    ;; one-forms and vectors are linked by the metric
+    (print (`df(grad f) = ${a}` (to_string (apply_form slope up))))
+        ; prints: df(grad f) = 0.58517...
+    (print (`g(grad f, grad f) = ${a}` (to_string (inner g up up))))
+        ; prints: g(grad f, grad f) = 0.58517..., the same number
+    (let lowered = (flat g up))
+    (print (`flat(grad f) = ${a} dx + ${b} dy` (to_string lowered.dx) (to_string lowered.dy)))
+        ; prints: flat(grad f) = 0.80960... dx + 0.86902... dy, which is df again
+
+    ;; the contour field is flat along the surface: df is 0 on it
+    (let along = (level p))
+    (print (`df(contour) = ${a}` (to_string (apply_form slope along))))
+        ; prints: df(contour) = 0.0
+    (print (`g(grad f, contour) = ${a}` (to_string (inner g up along))))
+        ; prints: g(grad f, contour) = 0.0, give or take rounding
+
+    ;; parallel transport around a square on the tall hill, counterclockwise
+    (let corners = (list
+        (Coord x = 1.0 y = 0.0)
+        (Coord x = 3.0 y = 0.0)
+        (Coord x = 3.0 y = 2.0)
+        (Coord x = 1.0 y = 2.0)))
+    (let path = (list
+        (segment corners.0 corners.1)
+        (segment corners.1 corners.2)
+        (segment corners.2 corners.3)
+        (segment corners.3 corners.0)))
+    (let finish = (transport_along terrain path east))
+    (print (`d/dx comes back as ${a} d/dx + ${b} d/dy`
+        (to_string finish.along_x)
+        (to_string finish.along_y)))
+        ; prints: d/dx comes back as -1.07734... d/dx + 0.61882... d/dy
+    (print (`its length before: ${a}, after: ${b}` (to_string (norm g east)) (to_string (norm g finish))))
+        ; prints: its length before: 1.28664..., after: 1.28664...
+        ; parallel transport keeps lengths
+
+    ;; the turn equals the total curvature inside the square (Gauss-Bonnet)
+    (let turned = (rotation_between g east finish))
+    (let curvature = (integrate {curvature_density terrain} corners.0 corners.2))
+    (let predicted = (turn_by curvature))
+    (print (`curvature at the hilltop: ${k}` (to_string (gaussian_curvature terrain (Coord x = 2.0 y = 1.0)))))
+        ; prints: curvature at the hilltop: 3.15752...
+    (print (`total curvature inside the square: ${k}` (to_string curvature)))
+        ; prints: total curvature inside the square: 2.52245...
+    (print (`turn of the vector: cos ${c}, sin ${s}` (to_string turned.cos) (to_string turned.sin)))
+        ; prints: turn of the vector: cos -0.81434..., sin 0.58038...
+    (print (`turn by that curvature: cos ${c}, sin ${s}` (to_string predicted.cos) (to_string predicted.sin))))})
+        ; prints: turn by that curvature: cos -0.81438..., sin 0.58033...

@@ -1,0 +1,34 @@
+;;;; the mistake of snippets/scheme/forms.scm, in TSC
+;
+; The same vector and covector types as snippets/tsc_main/src/main.tsc, and the same
+; mistake: pairing two vectors as if one were a covector. tsym rejects the
+; program before main runs:
+;
+;   tsym run snippets/tsc_mistake
+
+;: A tangent vector of M, in a chart's basis.
+;: field along_x: the component along d/dx
+;: field along_y: the component along d/dy
+(struct Tangent |along_x : f64 along_y : f64|)
+
+;: A covector of M, in a chart's dual basis.
+;: field dx: the component along dx
+;: field dy: the component along dy
+(struct Covector |dx : f64 dy : f64|)
+
+;: Returns a covector applied to a tangent vector.
+;: param form: the covector
+;: param v: the tangent vector, at the same point
+;: returns: form(v)
+(define apply_form = {fn |form : Covector v : Tangent -> f64|
+    (+ (* form.dx v.along_x) (* form.dy v.along_y))})
+
+;: The mistake: v is a vector, not a covector.
+;: param v: a tangent vector
+;: param w: another tangent vector
+;: returns: nothing; the program does not check
+(define slope_along = {fn |v : Tangent w : Tangent -> f64| (apply_form v w)})
+
+;: Never runs.
+;: returns: ()
+(define main = {fn |-> Unit| (print "unreachable")})

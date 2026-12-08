@@ -1,0 +1,26 @@
+# macOS
+.DS_Store
+
+# IDE
+.vscode
+
+# LaTeX build output (rebuild with: latexmk -pdf article.tex)
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
+article.pdf
+
+# Rust build output from the snippets' build commands
+snippets/rust*/chart
+snippets/rust*/*.rlib
+*.dSYM/
+
+# Python
+__pycache__/
+*.pyc

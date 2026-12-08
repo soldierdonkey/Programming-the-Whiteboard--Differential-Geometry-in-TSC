@@ -1,0 +1,702 @@
+% Programming the Whiteboard: Differential Geometry in TSC
+%
+% Every excerpt is read from the source files by line number, so the paths
+% below are relative to this file (the project root). If you compile
+% elsewhere (e.g. Overleaf), upload snippets/ and figures/ with the same layout.
+%
+% Bracketed grey text is filler: replace it.
+
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{listings}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz-cd}
+\usepackage{hyperref}
+
+% ---------------------------------------------------------------------------
+% Notation. One symbol per object, used the same way in the text, the
+% displays and the figures (figures/make_figures.py).
+% ---------------------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\pd}[1]{\partial_{#1}}
+\newcommand{\grad}{\operatorname{grad}}
+\newcommand{\vf}{\mathfrak{X}}  % vector fields
+\newcommand{\Smooth}{C^\infty}
+% Figures are made by `python3 figures/make_figures.py` (see that file).
+\graphicspath{{figures/}}
+
+% ---------------------------------------------------------------------------
+% Filler marker
+% ---------------------------------------------------------------------------
+\newcommand{\filler}[1]{\textcolor{gray}{[#1]}}
+
+% ---------------------------------------------------------------------------
+% Languages
+% ---------------------------------------------------------------------------
+\lstdefinelanguage{TSC}{
+  morekeywords={define,struct,fn,let,do,if,loop,match,recur,forall},
+  morekeywords=[2]{f64,u32,usize,string,Unit,Array,Option},
+  sensitive=true,
+  morecomment=[l]{;},
+  morestring=[b]",
+  alsoletter={_},
+}
+
+\lstdefinelanguage{Rust}{
+  morekeywords={fn,let,mut,move,struct,impl,trait,dyn,type,static,const,
+    use,pub,return,if,else,match,for,in,while,loop,as,self,Self,where},
+  morekeywords=[2]{f64,u32,usize,String,Box,Rc,Fn,Vec,Option},
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]",
+  alsoletter={_},
+}
+
+% Scheme uses listings' built-in Lisp.
+
+% ---------------------------------------------------------------------------
+% Styles (bold/italic only, so they survive black-and-white print)
+% ---------------------------------------------------------------------------
+% A mixed colour such as black!40 breaks inside postbreak, so name it.
+\colorlet{breakmark}{black!40}
+\lstset{
+  basicstyle=\footnotesize\ttfamily,
+  keywordstyle=\bfseries,
+  keywordstyle=[2]\itshape,
+  commentstyle=\itshape\color{black!65},
+  stringstyle=\color{black!80},
+  numbers=left,
+  numberstyle=\tiny\color{black!50},
+  numbersep=6pt,
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  postbreak=\mbox{\textcolor{breakmark}{$\hookrightarrow$}\space},
+  frame=lines,
+  xleftmargin=2em,
+  framexleftmargin=2em,
+  captionpos=b,
+  aboveskip=1em,
+  belowskip=1em,
+}
+
+% Program output and error messages: no highlighting, no line numbers.
+\lstdefinestyle{output}{
+  language={},
+  numbers=none,
+  frame=single,
+  xleftmargin=2em,
+  framexleftmargin=0pt,
+  basicstyle=\footnotesize\ttfamily,
+}
+
+% Inline code, e.g. \tsc!(Tangent along_x = 1.0 along_y = 0.0)!
+% (use ! as the delimiter, since TSC uses | in signatures)
+\newcommand{\tsc}{\lstinline[language=TSC,basicstyle=\ttfamily]}
+\newcommand{\rust}{\lstinline[language=Rust,basicstyle=\ttfamily]}
+
+\renewcommand{\lstlistingname}{Listing}
+
+% ---------------------------------------------------------------------------
+% Source files
+% ---------------------------------------------------------------------------
+\newcommand{\mainfile}{snippets/tsc_main/src/main.tsc}
+\newcommand{\chartrs}{snippets/rust/chart.rs}
+\newcommand{\chartsc}{snippets/tsc_chart/src/main.tsc}
+\newcommand{\formsscm}{snippets/scheme/forms.scm}
+\newcommand{\mistaketsc}{snippets/tsc_mistake/src/main.tsc}
+\newcommand{\generictsc}{snippets/tsc_generic/src/main.tsc}
+
+% ---------------------------------------------------------------------------
+
+\title{Programming the Whiteboard:\\ Differential Geometry in TSC}
+\author{Noah Lev}
+\date{December 7, 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+
+Differential geometry is very abstract form of mathematics.
+Expressing these abstractions in the form of code thus grounds students back in the realm many are familiar with: that of concrete numbers and easily verifiable statements.
+Gerald Sussman and Jack Wisdom in their \textit{Functional Differential Geometry}~\cite{sussman-wisdom} integrated MIT/GNU Scheme and their library scmutils into their pedagogy.
+This article seeks to establish Typed Symbolic Code as a modern replacement for Scheme in the geometry classroom.
+Typed Symbolic Code is functional programming language whose typed nature and whiteboard-style syntax allow it to express functions succintly, catch mistakes early, and read similarly to math written on a whiteboard.
+Despite the language being early in development, these benefits position Typed Symbolic Code as an effective pedagogical tool for the learning and teaching of differential geometry.
+
+\end{abstract}
+
+% ===========================================================================
+\section{Introduction: computing as a way into geometry}
+\label{sec:intro}
+
+% Introductory paragraph (motivation and thesis)
+Students often first encounter vector fields and one-forms as iterative tangles and index gymnastics.
+Differential geometry's expressions are mind-numbing to solve by hand, and traditional notation becomes a significant hurdle students must overcome before even encountering manifolds.
+Writing code to express the abstractions of differential geometry thus becomes the logical solution.
+With code, every expression can be computed concretely, and common mistakes are caught by a verbose error message.
+Gerald Sussman and Jack Wisdom took on this challenge in their \textit{Functional Differential Geometry}~\cite{sussman-wisdom} by integrating the programming language MIT/GNU Scheme, along with their library scmutils, into their pedagogy.
+The next obvious step would be to integrate this pedagogy into a more modern, typed systems language like Rust.
+Members of the Rust community have created differential geometry crates such as \texttt{diffable}~\cite{diffable} and \texttt{diffgeom}~\cite{diffgeom}.
+Neither, however, is particularly oriented toward education.
+Typed Symbolic Code (TSC) fuses the typed guardrails of languages like Rust with Scheme's functional elegance.
+TSC outperforms both with regard to teaching differential geometry: compared to Rust's closures, TSC's are more focused; unlike Scheme, TSC is strictly typed; and with regard to syntax, TSC is more accessible to those with a mathematical background.
+Because of this, TSC serves as an effective language for teaching differential geometry.
+Listing~\ref{lst:header}, the header of the program every later section draws on, previews what that program computes.
+
+\lstinputlisting[language=TSC, firstline=1, lastline=19,
+  caption={\texttt{main.tsc:1--19}}, label={lst:header}]{\mainfile}
+
+% ===========================================================================
+\section{The running example: a surface of two hills}
+\label{sec:example}
+
+% Introduction of the example used by all programs
+In order to compare languages, one must have a common example.
+This comparison will utilize a manifold $M$ represented by the graph of a sum of two Gaussian bumps in $\R^3$:
+% The surface, as in the header of main.tsc (lines 3--7).
+\begin{equation}\label{eq:surface}
+  \begin{gathered}
+    f(x,y) = 3\,e^{-0.3\left((x-2)^2+(y-1)^2\right)}
+           + 2\,e^{-0.2\left((x+2)^2+(y+2)^2\right)},\\
+    M = \{\,(x,y,f(x,y))\,\} \subset \R^3 .
+  \end{gathered}
+\end{equation}
+The program computes a chart and its differential, the induced metric, $df$, $\grad f$, a contour field, the Christoffel symbols and Gaussian curvature, and parallel transport around a square $\gamma$ (Figure~\ref{fig:hills}).
+For such a loop, the Gauss--Bonnet theorem says that parallel transport turns a vector by the total curvature it encloses:
+% Holonomy and Gauss--Bonnet: what the last lines of main print.
+\begin{equation}\label{eq:gauss-bonnet}
+  P_\gamma v = R_\theta\, v,
+  \qquad
+  \theta \equiv \iint_{[1,3]\times[0,2]} K\, dA
+  \pmod{2\pi},
+\end{equation}
+where $R_\theta$ turns a vector by $\theta$ as measured by the metric.
+Through this program, the theorem can be observed numerically (Listing~\ref{lst:main-end}): the transported vector turns by $\cos\theta = -0.81434$, $\sin\theta = 0.58038$, and the total curvature inside the square, $2.52245$, predicts $\cos\theta = -0.81438$, $\sin\theta = 0.58033$.
+Subsequent sections, where applicable, operate over this same surface with structurally similar programs.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{hills.pdf}
+  \caption{The running example. Left: the chart plane $U$, with the square
+    $\gamma = \partial\bigl([1,3]\times[0,2]\bigr)$, traversed
+    counterclockwise, and the vector $\pd{x}$ at $p=(1,0)$. Grey arrows show
+    the vector at every eighth of a side as it is carried by parallel
+    transport; it comes back as
+    $P_\gamma\pd{x} = -1.07734\,\pd{x} + 0.61882\,\pd{y}$. Right: the same
+    under the chart $\varphi$ of~\eqref{eq:chart}, on $M$; the part of
+    $\gamma$ hidden behind the summit is dashed. The arrows in $U$ appear to
+    change length, but that is the chart's picture: measured by the metric,
+    the length always stays $1.28664$. When the vector returns, it is rotated
+    by the angle $\theta$ of~\eqref{eq:gauss-bonnet}. Both panels are
+    computed with the formulas and step size of \texttt{main.tsc}.}
+  \label{fig:hills}
+\end{figure}
+
+\lstinputlisting[language=TSC, firstline=748, lastline=759,
+  caption={\texttt{main.tsc:748--759}, computing both sides
+    of~\eqref{eq:gauss-bonnet}}, label={lst:main-end}]{\mainfile}
+
+% ===========================================================================
+\section{Modeling geometry: functions in code}
+\label{sec:functions}
+
+% Comparison between TSC and Rust
+Many objects in differential geometry are functions on $M$: height functions, vector fields, one-form fields, and curves.
+In TSC, such functions have plain types: \tsc![Coord -> Jet]!, \tsc![Coord -> Tangent]!, \tsc![Coord -> Covector]!, and \tsc![f64 -> Coord]!.
+Each function type consists of a set of inputs and a single output, separated by \tsc!->!, mimicking traditional mathematical notation, in which a function's type is expressed as $f\colon U\to\R$.
+Table~\ref{tab:dictionary} lists these types, along with the rest of the TSC used in this article, beside the objects they stand for.
+
+% A dictionary for readers who do not read TSC. Square brackets around an
+% arrow are TSC's function types.
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \caption{TSC types and functions, and the objects they stand for. Here
+    $U\subset\R^2$ is the chart's domain and $p\in U$.}
+  \label{tab:dictionary}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    TSC & Object & Notation \\
+    \midrule
+    \tsc!Coord!               & a point of $U$ & $p = (x,y)$ \\
+    \tsc!Ambient!             & a point or arrow in $\R^3$ & $(X,Y,Z)$ \\
+    \tsc!Jet!                 & $f$ and its partials at $p$, to order 2
+                              & $f,\ f_i,\ f_{ij}$ \\
+    \tsc![Coord -> Jet]!      & a height function & $f\colon U\to\R$ \\
+    \tsc!Tangent!             & a tangent vector
+                              & $v = v^x\pd{x} + v^y\pd{y} \in T_pM$ \\
+    \tsc!Covector!            & a covector
+                              & $\alpha = \alpha_x\,dx + \alpha_y\,dy \in T^*_pM$ \\
+    \tsc![Coord -> Tangent]!  & a vector field & $X \in \vf(U)$ \\
+    \tsc![Coord -> Covector]! & a one-form field & $\alpha \in \Omega^1(U)$ \\
+    \tsc![f64 -> Coord]!      & a curve & $c\colon[0,1]\to U$ \\
+    \tsc!Metric!              & the metric at $p$ & $g_{ij}$ \\
+    \tsc!apply_form!          & a covector applied to a vector & $\alpha(v) = \alpha_i v^i$ \\
+    \tsc!flat!, \tsc!sharp!   & lowering and raising an index & $v^\flat$, $\alpha^\sharp$ \\
+    \tsc!differential!        & the exterior derivative & $f \mapsto df$ \\
+    \tsc!gradient_field!      & the gradient & $f \mapsto \grad f$ \\
+    \tsc!Chart!               & a chart and its differential
+                              & $\varphi,\ \varphi^{-1},\ d\varphi_p$ \\
+    \tsc!Christoffel!         & the Christoffel symbols at $p$ & $\Gamma^k_{ij}$ \\
+    \tsc!transport_along!     & parallel transport along a path & $P_\gamma$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Operators on fields take and return fields, allowing first-class composition.
+\tsc!differential! takes $f$ to $df$, and \tsc!gradient_field! takes $f$ to $\grad f$.
+Together with the contour field $Y$, these are
+% The three fields of the example, in coordinates. W is used again in
+% section 8.
+\begin{gather}
+  df = f_x\,dx + f_y\,dy,
+  \qquad
+  \grad f = (df)^\sharp = g^{-1}df
+          = \frac{f_x\,\pd{x} + f_y\,\pd{y}}{W},
+  \label{eq:fields}\\
+  \text{where } W = 1 + f_x^2 + f_y^2, \notag\\
+  Y = -f_y\,\pd{x} + f_x\,\pd{y},
+  \qquad
+  df(Y) = 0, \label{eq:contour}
+\end{gather}
+and Figure~\ref{fig:fields} draws them.
+Since $\grad f$ is $df$ with its index raised by the metric, \tsc!gradient_field! is the composite
+% gradient_field is the composite of differential and sharp. The diagram
+% commutes, and main.tsc:401-403 is this diagram.
+\begin{equation}\label{eq:grad-diagram}
+  \begin{tikzcd}[column sep=large]
+    \Smooth(U) \arrow[r, "d"] \arrow[rr, bend right=25, "\grad"']
+      & \Omega^1(U) \arrow[r, "\sharp_g"]
+      & \vf(U)
+  \end{tikzcd}
+\end{equation}
+and Listing~\ref{lst:gradient} is this diagram written in code.
+
+\lstinputlisting[language=TSC, firstline=401, lastline=403,
+  caption={\texttt{main.tsc:401--403}: $\grad f = (df)^\sharp$,
+    the diagram~\eqref{eq:grad-diagram}}, label={lst:gradient}]{\mainfile}
+
+\noindent Likewise, \tsc!sum_heights! adds two height functions; its type is
+\begin{center}
+  \tsc![[Coord -> Jet] [Coord -> Jet] -> [Coord -> Jet]]!.
+\end{center}
+TSC reads like math.
+For example, applying \tsc!sum_heights! to two \tsc!bump!s yields \tsc!terrain!, the $f$ of~\eqref{eq:surface} (Listing~\ref{lst:terrain}).
+
+\lstinputlisting[language=TSC, firstline=255, lastline=257,
+  caption={\texttt{main.tsc:255--257}: $f$ of~\eqref{eq:surface}, as
+    a sum of two bumps}, label={lst:terrain}]{\mainfile}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fields.pdf}
+  \caption{The fields of~\eqref{eq:fields} and~\eqref{eq:contour}, drawn in
+    the chart. The grey curves are the level sets of $f$, which is how $df$
+    is drawn: they are spaced $0.25$ apart in height, so for a short $v$,
+    $df(v)$ is about $0.25$ times the number of them $v$ crosses.
+    (a)~$\grad f$ crosses them, pointing uphill. For a graph it is parallel
+    to $(f_x, f_y)$ but shorter by the factor $W$. (b)~The contour field
+    $Y$ runs along them, clockwise round each summit, so
+    $df(Y) = 0$. The dot is the point $p=(1,0)$ where \texttt{main}
+    evaluates them.}
+  \label{fig:fields}
+\end{figure}
+
+% ===========================================================================
+\section{Against Rust: the cost of closures}
+\label{sec:rust}
+
+Rust prides itself on being a memory-safe language, giving its users control over both the heap and stack while preventing use-after-free and data races.
+We wrote short programs representing a chart on a manifold to compare how well each language represents a fundamental part of differential geometry.
+In order to ensure a fair comparison, we gave both programs given a nearly identical structure and both utilized standard formatting conventions.
+While both programs have identical formulas, they differ in terms of bookkeeping.
+Despite needing to define \tsc!exp! from the built-in \tsc!powf!, TSC used 92 lines, whereas Rust required 119.
+Both programs compute the chart of Figure~\ref{fig:hills} and its differential,
+% The chart of figure 1, and what the three function fields of Chart are.
+\begin{equation}\label{eq:chart}
+  \begin{gathered}
+    \varphi(x,y) = \bigl(x,\ y,\ f(x,y)\bigr),
+    \qquad
+    \varphi^{-1}(X,Y,Z) = (X,Y),\\
+    d\varphi_p(v) = \bigl(v^x,\ v^y,\ f_x v^x + f_y v^y\bigr),
+  \end{gathered}
+\end{equation}
+and in both, a \tsc!Chart! holds these three maps as its fields
+(Listings~\ref{lst:chart-tsc} and~\ref{lst:chart-rs}):
+\begin{equation}\label{eq:chart-diagram}
+  \begin{tikzcd}[column sep=huge, row sep=large]
+    U \arrow[r, shift left, "\varphi\ (\texttt{point})"]
+      & M \arrow[l, shift left, "\varphi^{-1}\ (\texttt{coords})"]
+          \arrow[r, hook]
+      & \R^3 \\
+    T_pU \cong \R^2 \arrow[r, "d\varphi_p\ (\texttt{push})"]
+      & T_{\varphi(p)}M \arrow[r, hook]
+      & \R^3
+  \end{tikzcd}
+\end{equation}
+
+% The two versions are stacked, not side by side: their lines are too long
+% for half a column.
+\lstinputlisting[language=TSC, firstline=63, lastline=79,
+  caption={TSC, \texttt{tsc\_chart/src/main.tsc:63--79}
+    (the same logic as \texttt{main.tsc:267--290}): the chart~\eqref{eq:chart}},
+  label={lst:chart-tsc}]{\chartsc}
+
+\lstinputlisting[language=Rust, firstline=81, lastline=105,
+  caption={Rust, \texttt{chart.rs:81--105}: the same
+    chart~\eqref{eq:chart}}, label={lst:chart-rs}]{\chartrs}
+
+Rust's memory system makes its program slightly longer, but its greatest cost is conceptual: ownership detracts from its functional elegance.
+For example, the height function must be expressed as \rust!Rc<dyn Fn(Coord) -> Jet>!, a trait object behind a shared pointer (Listing~\ref{lst:height-rs}).
+TSC lets the same function be expressed more naturally: \tsc![Coord -> Jet]!.
+Further obscuring the height function, \rust!terrain! cannot be \rust!static!, forcing it to become a function that rebuilds a new closure each time it is called.
+Charts have some quirks too: each field of \rust!Chart! must be a \rust!Box<dyn Fn(...)>!, and calling a closure stored in a field requires parentheses: \rust!(chart.point)(p)!.
+None of this is geometry.
+A student who attempts to express their abstract ideas in Rust will learn about ownership and heap allocation, not charts and parallel transport.
+
+\lstinputlisting[language=Rust, firstline=44, lastline=44,
+  caption={Rust, \texttt{chart.rs:44}}, label={lst:height-rs}]{\chartrs}
+
+% ===========================================================================
+\section{Against Scheme: types that tell vectors from covectors}
+\label{sec:scheme}
+
+Sussman and Wisdom's scmutils library for MIT/GNU Scheme was made for mathematical education and thus expresses geometrical structures much more purely than Rust does.
+Scheme's weakness, however, reveals itself in its error system.
+This system obscures some errors' true causes and fails to catch others.
+In order to compare Scheme's and TSC's error systems, four programs that make the same mistake, applying a vector to another vector as if the first were a covector, were constructed.
+Written in index notation, the mistake is plain, because the indices do not balance:
+% The mistake, written the way a reader would spot it on the board: the
+% indices do not balance. The intended number is the slope going east.
+\begin{equation}\label{eq:mistake}
+  \begin{gathered}
+    \underbrace{\textstyle\sum_i v^i w^i}_{\text{\texttt{slope-along}}}
+    \quad\text{vs.}\quad
+    df(w) = \alpha_i w^i = g_{ij}\,v^i w^j,\\
+    \text{where } v = \grad f,\ \alpha = df,\ w = \pd{x}.
+  \end{gathered}
+\end{equation}
+The intended number is the slope going east, $df(\pd{x}) = f_x = 0.80960$.
+On Scheme's end of the test, we tried three representations of vectors and covectors: records, bare pairs, and scmutils' up and down tuples.
+With records, the error arises only when the code actually runs and reaches the operation, which sits deep inside an accessor (Listing~\ref{lst:scheme-records}):
+\begin{quote}
+  \raggedright\small\ttfamily The object \#[tangent 1], passed as an argument to
+  \#[compound-procedure 2 covector-dy], is not the correct type.
+\end{quote}
+However, with bare pairs, Scheme returns $\sum_i v^i w^i = v^x = 0.33584\ldots$ (Listing~\ref{lst:scheme-pairs}), a number with no meaning, which depends on the chart.
+Without any safeguards to check for mistakes like this, such errors could puzzle students for hours.
+
+% The run-time error is in the comment at lines 84--85.
+\lstinputlisting[language=Lisp, firstline=79, lastline=85,
+  caption={Scheme records, \texttt{forms.scm:79--85}},
+  label={lst:scheme-records}]{\formsscm}
+
+% The meaningless number is in the comment at line 99.
+\lstinputlisting[language=Lisp, firstline=91, lastline=99,
+  caption={Scheme pairs, \texttt{forms.scm:91--99}},
+  label={lst:scheme-pairs}]{\formsscm}
+
+% Third Scheme test: scmutils' up and down tuples (forms.scm:101-126).
+% Run with `mechanics --quiet --load snippets/scheme/forms.scm --eval '(exit)'`.
+% Output:
+%   tuple version, (* tuple-slope tuple-east) = .8096043572548461
+%   (tuple-slope-along tuple-up tuple-east) = #(#(.33584336455229113 .360491738224013) #(0. 0.))
+%   (+ 1. (tuple-slope-along tuple-up tuple-east)): Generic operator inapplicable:
+%     #[compiled-closure 3 (lambda "ghelper" #x3) ...] + (1. #(#(.33584... .36049...) #(0. 0.)))
+The representations Sussman and Wisdom use in their \emph{Functional Differential Geometry} are up and down tuples (Listing~\ref{lst:scheme-tuples}).
+The correct pairing between the two, a down tuple times an up tuple, contracts to yield $df(\pd{x}) = f_x = 0.80960$ (\texttt{forms.scm:110--113}).
+However, the multiplication of two up tuples is not rejected.
+Together, they form an outer product, a $2\times2$ array whose first entry is the same $0.33584$ as the pairs, with no error at the mistake.
+The error only appears later, when the nonsense result is used as a number.
+The error names an internal generic operator (\texttt{+}, via \texttt{ghelper}), not the improper multiplication or the indices.
+Each of the three representations fail three different ways: records at run time inside accessors, pairs never, and tuples only at a later use.
+
+
+\lstinputlisting[language=Lisp, firstline=115, lastline=126,
+  caption={scmutils up and down tuples, \texttt{forms.scm:115--126}},
+  label={lst:scheme-tuples}]{\formsscm}
+
+The same mistake in TSC (Listing~\ref{lst:tsc-mistake}) is rejected before the code gets the chance to run, reporting a type mismatch at the site of the mistake (Listing~\ref{lst:tsc-error}).
+
+\lstinputlisting[language=TSC, firstline=30, lastline=30,
+  caption={TSC, \texttt{tsc\_mistake/src/main.tsc:30}},
+  label={lst:tsc-mistake}]{\mistaketsc}
+
+\begin{lstlisting}[style=output, caption={The checker's error},
+  label={lst:tsc-error}]
+src/main.tsc:30: error (type_mismatch): expected a Covector for form, found a Tangent
+\end{lstlisting}
+
+In TSC, \tsc!Tangent!, \tsc!Covector!, and \tsc!Metric! are distinct types (Listings~\ref{lst:tangent} and~\ref{lst:covector}), so the distinction between upper and lower indices is checked before the program runs, and all transformations between types are explicit.
+As a result, students are guarded against accidentally performing nonsensical operations.
+The metric that $M$ inherits from $\R^3$, the pairing \tsc!apply_form!, and the two maps \tsc!flat! and \tsc!sharp! between vectors and covectors are
+% The metric M inherits from R^3 (main.tsc:308-313), the pairing
+% (apply_form), and the two maps between vectors and covectors.
+\begin{gather}
+  g_{ij} = \delta_{ij} + f_i f_j,
+  \qquad
+  g = (1+f_x^2)\,dx^2 + 2f_xf_y\,dx\,dy + (1+f_y^2)\,dy^2,
+  \label{eq:metric}\\
+  \alpha(v) = \alpha_i v^i,
+  \qquad
+  (v^\flat)_i = g_{ij}\,v^j,
+  \qquad
+  (\alpha^\sharp)^i = g^{ij}\alpha_j .
+  \label{eq:musical}
+\end{gather}
+As a diagram of types, \tsc!flat! and \tsc!sharp! (Listings~\ref{lst:flat-sig} and~\ref{lst:sharp-sig}) are the only arrows between $T_pM$ and $T^*_pM$:
+% The types, as a diagram. apply_form is the evaluation map; flat and sharp
+% are inverse isomorphisms, and they are the only arrows between the two
+% spaces. There is no arrow T_pM x T_pM -> R without g.
+\begin{equation}\label{eq:musical-diagram}
+  \begin{tikzcd}[column sep=huge]
+    T_pM \arrow[r, shift left, "\flat_g\ (\texttt{flat})"]
+      & T^*_pM \arrow[l, shift left, "\sharp_g\ (\texttt{sharp})"]
+  \end{tikzcd}
+  \qquad\qquad
+  \begin{tikzcd}[column sep=6em]
+    T^*_pM \times T_pM \arrow[r, "\mathrm{ev}\ (\texttt{apply\_form})"]
+      & \R
+  \end{tikzcd}
+\end{equation}
+
+\lstinputlisting[language=TSC, firstline=140, lastline=140,
+  caption={\texttt{main.tsc:140}}, label={lst:tangent}]{\mainfile}
+
+\lstinputlisting[language=TSC, firstline=146, lastline=146,
+  caption={\texttt{main.tsc:146}}, label={lst:covector}]{\mainfile}
+
+\lstinputlisting[language=TSC, firstline=356, lastline=356,
+  caption={\texttt{main.tsc:356}}, label={lst:flat-sig}]{\mainfile}
+
+\lstinputlisting[language=TSC, firstline=370, lastline=370,
+  caption={\texttt{main.tsc:370}}, label={lst:sharp-sig}]{\mainfile}
+
+
+% ===========================================================================
+\section{Syntax that reads like the whiteboard}
+\label{sec:syntax}
+
+TSC also lowers mathematical programming's barrier to entry by mirroring how math is expressed on a whiteboard.
+By default, fields are named at every use, preventing silent ordering mistakes: \tsc!(Tangent along_x = ... along_y = ...)!.
+Additionally, default parameters draw a clear and readable distinction between what is a numerical choice and what is part of a definition: \tsc!transport ... step : f64 = 0.0025!.
+For example, parallel transport along a curve $c$ is computed by integrating
+% Parallel transport along c, in the chart (main.tsc:538-546), and one RK4
+% step of size h, written with the names transport_step uses.
+\begin{gather}
+  \frac{dV^k}{dt} = -\Gamma^k_{ij}\bigl(c(t)\bigr)\,\dot c^{\,i}(t)\,V^j(t),
+  \quad\text{that is,}\quad
+  \dot V = F(t,V),
+  \label{eq:transport}\\
+  F(t,V) := -\Gamma\bigl(\dot c(t), V\bigr),
+  \qquad
+  \Gamma(u,v)^k := \Gamma^k_{ij}\,u^i v^j,
+  \notag\\[4pt]
+  \begin{aligned}
+    k_1 &= F(t, V), &
+    k_2 &= F\bigl(t+\tfrac h2,\ V + \tfrac h2 k_1\bigr),\\
+    k_3 &= F\bigl(t+\tfrac h2,\ V + \tfrac h2 k_2\bigr), &
+    k_4 &= F\bigl(t+h,\ V + h\,k_3\bigr),
+  \end{aligned}
+  \notag\\
+  V(t+h) \approx V + \tfrac h6\,(k_1 + 2k_2 + 2k_3 + k_4),
+  \label{eq:rk4}
+\end{gather}
+where $F$ is \tsc!transport_rate! and $h$ is the default \tsc!step!, $0.0025$ (Listing~\ref{lst:transport-step}).
+Because the connection is the metric's, $\frac{d}{dt}\,g(V,V) = 0$, which \texttt{main} checks (Listing~\ref{lst:length-check}).
+
+\lstinputlisting[language=TSC, firstline=596, lastline=605,
+  caption={\texttt{main.tsc:596--605}: one step of~\eqref{eq:rk4}},
+  label={lst:transport-step}]{\mainfile}
+
+\lstinputlisting[language=TSC, firstline=744, lastline=746,
+  caption={\texttt{main.tsc:744--746}: the length of the transported
+    vector is unchanged}, label={lst:length-check}]{\mainfile}
+
+% ===========================================================================
+\section{Doc comments: when verbosity can go too far}
+\label{sec:docs}
+
+
+TSC docs contain worked examples that \texttt{tsym test} runs, so each definition comes with checked exercises (Listing~\ref{lst:flat-doc}).
+Fully documented, the chart snippet increases from 92 lines to 162~\cite{chart-tsc-documented}, a 76\% increase compared to Rust's 108\% (119 lines to 248) with docs~\cite{chart-rs-documented}.
+In both cases, nearly every new line is a doc: beyond worked examples and behavior descriptions, each function parameter and struct field needs an entry of its own.
+Unlike Rust, TSC enables its \tsc!missing_doc! lint by default.
+This can leave students writing their first programs buried in warnings that obscure important issues.
+This verbosity, however, promotes good coding practices and allows for easy verification through \texttt{tsym test}.
+
+\lstinputlisting[language=TSC, firstline=348, lastline=355,
+  caption={\texttt{main.tsc:348--355}}, label={lst:flat-doc}]{\mainfile}
+
+% ===========================================================================
+\section{Limits: what generics and traits still can't say}
+\label{sec:limits}
+
+TSC is still early in its development.
+Beyond static typing, TSC offers traits and generics.
+TSC uses traits to allow one operation to work over many types, and generics allow types to carry their dimension with them.
+For example, $\R^N$ would be expressed as the generic \tsc![Coord N]!.
+Even when a program uses everything the language offers, some abstractions are still impossible.
+While $N$-dimensional generalized version of the running example reproduces the original program's numbers in 2D and runs unchanged in 3D, it still has limitations.
+
+First, a vector at base point $p$ and a vector at a distinct base point $q$ are both \tsc![Tangent N]!, so adding two vectors with differing base points type-checks.
+The same checker that caught the mistake in Section~\ref{sec:scheme} misses this one.
+
+Second, the type system is unaware of symmetry.
+\tsc![Christoffel N]! stores both $\Gamma^k_{ij}$ and $\Gamma^k_{ji}$, and the type system does not know they are equal:
+% For a graph z = f(x), x in R^N, with W as in (eq:fields). The 2D program
+% stores the six numbers of (eq:christoffel) for N = 2; the port builds
+% the N x N x N array.
+\begin{equation}\label{eq:christoffel}
+  \Gamma^k_{ij} = \frac{f_k\, f_{ij}}{W},
+  \qquad
+  W = 1 + \lvert\nabla f\rvert^2,
+  \qquad
+  \Gamma^k_{ij} = \Gamma^k_{ji}.
+\end{equation}
+By this symmetry, $N^2(N+1)/2$ of the $N^3$ numbers are independent: $6$ of $8$ when $N=2$, which is why the two-dimensional \tsc!Christoffel! has six fields (Listing~\ref{lst:christoffel-2d}).
+The port stores all $N^3$ (Listing~\ref{lst:christoffel-generic}); nothing in its types says $\Gamma^k_{ij} = \Gamma^k_{ji}$.
+While a wrapper can ignore the unused portion of this $N\times N\times N$ array, the memory is still allocated.
+This problem similarly arises with the Riemann tensor, whose symmetries the type system cannot express; only in two dimensions does curvature reduce to a single number,
+\begin{equation}\label{eq:curvature}
+  K = \frac{f_{xx}f_{yy} - f_{xy}^2}{W^2}
+  \qquad (N = 2).
+\end{equation}
+
+\lstinputlisting[language=TSC, firstline=427, lastline=433,
+  caption={\texttt{main.tsc:427--433}: the six independent symbols
+    of~\eqref{eq:christoffel} when $N = 2$}, label={lst:christoffel-2d}]{\mainfile}
+
+\lstinputlisting[language=TSC, firstline=162, lastline=168,
+  caption={\texttt{tsc\_generic/src/main.tsc:162--168}:
+    \eqref{eq:christoffel} as three nested \texttt{map}s, over $k$, $i$
+    and $j$}, label={lst:christoffel-generic}]{\generictsc}
+
+Third, the language still has several quirks.
+One such example is scalar multiplication.
+The language's prelude enforces a backwards construction.
+This is why it constructed backwards: $c\cdot v$ is written \tsc!(scale v c)!, as in the generic version's step of~\eqref{eq:rk4} (Listing~\ref{lst:transport-step-generic}).
+
+\lstinputlisting[language=TSC, firstline=192, lastline=198,
+  caption={\texttt{tsc\_generic/src/main.tsc:192--198}: \eqref{eq:rk4}
+    in any dimension, written with $+$ and \texttt{scale}},
+  label={lst:transport-step-generic}]{\generictsc}
+
+% try_as is folded into thin numeric library.
+Fourth, the numeric library is thin.
+A proper full set of numerical casting methods does not yet exist, and as such a \tsc!to_f64! that does not return an \tsc!Option! must be manually constructed (Listing~\ref{lst:to-f64}).
+Additionally, there is no \tsc!exp!, \tsc!sqrt!, \tsc!sin!, or \tsc!cos!.
+\tsc!powf! covers the first two trivially, but the rotation in Gauss--Bonnet requires the latter two.
+Thus, \tsc!turn_by! must sum its own series.
+
+\lstinputlisting[language=TSC, firstline=30, lastline=33,
+  caption={\texttt{tsc\_generic/src/main.tsc:30--33}: a cast that cannot
+    fail, and its \texttt{None} branch that never runs},
+  label={lst:to-f64}]{\generictsc}
+
+While there are limits to what the type system can say, they in no way limit what the language can compute.
+The base point and symmetry limits are examples of what a student must keep track of by hand and where the type checker stops helping.
+
+% ===========================================================================
+\section{Conclusion and suggested exercises}
+\label{sec:conclusion}
+
+Typed Symbolic Code supplies a modern typed environment for students to more easily learn differential geometry through a functional lens.
+Unlike other typed languages such as Rust, TSC maintains an elegant functional paradigm, in turn allowing students to focus their efforts on differential geometry rather than heap allocation.
+Compared with scmutils and MIT/GNU Scheme, TSC's type system guides its users by preventing mistakes and teaching students distinctions between similar structures.
+Last, TSC's syntax allows students to easily map concepts from lectures into code, increasing the accessibility of differential geometry.
+Despite this, TSC is still in development and does not yet support many features a mature language like rust Rust does.
+
+\subsection{Suggested exercises}
+\label{subsec:exercises}
+
+Each exercise should be written in to TSC and verified with \texttt{tsym test}
+
+\begin{enumerate}
+  \item Express the sum of an arbitrary list of polynomials, where each is defined by a list of coefficients.
+  \item Verify the sum of the following polynomials evaluates to $47$ at $x=2$:
+    \begin{align*}
+        P_1(x) &= 2 - 3x + x^2 && \leftrightarrow [2, -3, 1] \\
+        P_2(x) &= 4 - 2x^2 + 5x^3 && \leftrightarrow [4, 0, -2, 5] \\
+        P_3(x) &= -1 + 6x && \leftrightarrow [-1, 6]
+    \end{align*}
+  \item Show that parallel transporting a vector clockwise around the border of the unit sphere's first octant results in a 90$^{\circ }$ counterclockwise rotation.
+  \item Express the Riemann Curvature Tensor of an arbitrary manifold at an arbitrary point by extending \texttt{tsc\_generic/src/main.tsc}:
+    \begin{align*}
+      R^\rho{}_{\sigma\mu\nu} &= \pd{\mu}\Gamma^\rho_{\nu\sigma} \\
+                              &- \pd{\nu}\Gamma^\rho_{\mu\sigma} \\
+                              &+ \Gamma^\rho_{\mu\lambda}\Gamma^\lambda_{\nu\sigma} \\
+                              &- \Gamma^\rho_{\nu\lambda}\Gamma^\lambda_{\mu\sigma}
+    \end{align*}
+
+\end{enumerate}
+
+% ===========================================================================
+\begin{thebibliography}{9}
+
+\bibitem{sussman-wisdom}
+Gerald Jay Sussman and Jack Wisdom, with Will Farr,
+\emph{Functional Differential Geometry}, MIT Press, Cambridge, MA, 2013.
+
+\bibitem{diffable}
+\texttt{diffable}, Rust crate.
+\url{https://docs.rs/diffable/latest/diffable/}. Accessed December 7, 2026.
+
+\bibitem{diffgeom}
+\texttt{differential-geometry} (library \texttt{diffgeom}), Rust crate.
+\url{https://docs.rs/differential-geometry/latest/diffgeom/}. Accessed December 7, 2026.
+
+\bibitem{chart-rs-documented}
+\texttt{snippets/rust\_documented/chart.rs}: the Rust chart program of
+Section~\ref{sec:rust} (\texttt{snippets/rust/chart.rs}) with complete
+rustdoc comments, checked by \texttt{\#![deny(missing\_docs)]}, and six
+doc examples that \texttt{rustdoc --test} runs. In this article's source
+files.
+
+\bibitem{chart-tsc-documented}
+\texttt{snippets/tsc\_chart\_documented/src/main.tsc}: the TSC chart program of
+Section~\ref{sec:rust} (\texttt{snippets/tsc\_chart/src/main.tsc}) with every
+declaration documented, as TSC's default \texttt{missing\_doc} lint asks. It also contains all
+seven doc examples that \texttt{tsym test} runs. In this article's source
+files.
+
+\end{thebibliography}
+
+% ===========================================================================
+\section*{Disclosure and Conflict of Interest}
+\label{sec:disclosure}
+
+In order to ensure structural similarity between algorithms, all sample code was proofread, edited, and formatted by Claude Opus 5.5.
+Aditionally, this document's \LaTeX{} and formatting were written by Claude Opus 5.5.
+Noah Lev is the sole developer of Typed Symbolic Code.
+
+\section*{Downloading Source Files}
+\label{sec:install}
+
+To install Typed Symbolic Code on your machine, enter the following command into a bash terminal:
+\begin{lstlisting}[style=output, caption={sh install command},
+  label={lst:install}]
+curl -fsSL https://raw.githubusercontent.com/soldierdonkey/tsc/main/install.sh | TSYM_VERSION=0.1.0 sh
+\end{lstlisting}
+
+\section*{Installing Typed Symbolic Code}
+\label{sec:install}
+
+To install Typed Symbolic Code on your machine, enter the following command into a bash terminal:
+\begin{lstlisting}[style=output, caption={sh install command},
+  label={lst:install}]
+curl -fsSL https://raw.githubusercontent.com/soldierdonkey/tsc/main/install.sh | TSYM_VERSION=0.1.0 sh
+\end{lstlisting}
+
+
+\end{document}

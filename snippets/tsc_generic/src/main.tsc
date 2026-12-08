@@ -1,0 +1,255 @@
+;;;; the geometry of tsc_main/src/main.tsc, generic over the dimension
+;
+; A test of the article's section 7: which limits of tsc_main/src/main.tsc do
+; traits and generics lift? This port keeps the names of tsc_main/src/main.tsc,
+; but every type carries its dimension N (a value parameter), vectors add
+; with + and scale with scale (prelude traits), and the Christoffel
+; symbols are one indexed array, Gamma^k_ij, built with map.
+;
+; M is the graph of a height function f on R^N, inside R^(N+1). The same
+; code runs for N = 2, where it reproduces tsc_main/src/main.tsc's numbers, and for
+; N = 3. Run:
+;
+;   tsym run snippets/tsc_generic
+;
+; What stays 2D is 2D in the math: Gaussian curvature as one number, the
+; angle a vector turns by, and Gauss-Bonnet. They are not ported here.
+
+;!! allow missing_doc
+
+;;; 1 numbers: built-ins replace the hand-written exp and sqrt
+
+(define e = 2.718281828459045)
+
+(define exp = {fn |x : f64 -> f64| (powf e x)})
+
+(define sqrt = {fn |x : f64 -> f64| (powf x 0.5)})
+
+;; try_as crosses from u32 to f64. It gives an Option, which is never None
+;; for a u32, since f64 holds every u32 exactly.
+(define to_f64 = {fn |n : u32 -> f64|
+    (match (try_as [f64] n)
+        (Option.Some value = x) => x
+        (Option.None)           => (panic "a u32 always fits an f64"))})
+
+;;; 2 arrays as vectors and matrices
+
+(define dot = {fn [forall (N : usize)] |a : [Array f64 N] b : [Array f64 N] -> f64|
+    (fold (zip a b * [f64]) 0.0 + [f64])})
+
+(define times_matrix = {fn [forall (N : usize)] |m : [Array [Array f64 N] N] v : [Array f64 N] -> [Array f64 N]|
+    (map m {fn |row : [Array f64 N] -> f64| (dot row v)})})
+
+(define identity = {fn [forall (N : usize)] |-> [Array [Array f64 N] N]|
+    (build [N] {fn |i : usize -> [Array f64 N]|
+        (build [N] {fn |j : usize -> f64| (if (== i j) 1.0 0.0)})})})
+
+;: u u^T times c: the matrix whose entry i j is c u_i u_j.
+(define outer = {fn [forall (N : usize)] |c : f64 u : [Array f64 N] -> [Array [Array f64 N] N]|
+    (map u {fn |ui : f64 -> [Array f64 N]| (map u {fn |uj : f64 -> f64| (* c (* ui uj))})})})
+
+(define add_matrices = {fn [forall (N : usize)] |a : [Array [Array f64 N] N] b : [Array [Array f64 N] N] -> [Array [Array f64 N] N]|
+    (zip a b {fn |x : [Array f64 N] y : [Array f64 N] -> [Array f64 N]| (zip x y + [f64])})})
+
+;;; 3 points, vectors and covectors
+
+(struct [Coord (N : usize)] |components : [Array f64 N]|)
+
+(struct [Tangent (N : usize)] |components : [Array f64 N]|)
+
+(struct [Covector (N : usize)] |components : [Array f64 N]|)
+
+(impl [forall (N : usize)] [Add [Tangent N]]
+    + = {fn |v : [Tangent N] w : [Tangent N] -> [Tangent N]|
+        (Tangent [N] components = (zip v.components w.components + [f64]))})
+
+(impl [forall (N : usize)] [Scale [Tangent N] f64 [Tangent N]]
+    scale = {fn |v : [Tangent N] c : f64 -> [Tangent N]|
+        (Tangent [N] components = (map v.components {fn |x : f64 -> f64| (* c x)}))})
+
+(define apply_form = {fn [forall (N : usize)] |form : [Covector N] v : [Tangent N] -> f64|
+    (dot form.components v.components)})
+
+;;; 4 the surface
+
+(struct [Jet (N : usize)] |
+    value   : f64
+    grad    : [Array f64 N]
+    hessian : [Array [Array f64 N] N]|)
+
+(impl [forall (N : usize)] [Add [Jet N]]
+    + = {fn |a : [Jet N] b : [Jet N] -> [Jet N]|
+        (Jet [N]
+            value = (+ a.value b.value)
+            grad = (zip a.grad b.grad + [f64])
+            hessian = (add_matrices a.hessian b.hessian))})
+
+;: amplitude e^(-rate |p - center|^2), with its gradient and Hessian.
+(define bump = {fn [forall (N : usize)] |amplitude : f64 rate : f64 center : [Coord N] -> [[Coord N] -> [Jet N]]|
+    {fn |p : [Coord N] -> [Jet N]| (do
+        (let u = (zip p.components center.components - [f64]))
+        (let e = (* amplitude (exp (* (neg rate) (dot u u)))))
+        (let two_k = (* 2.0 rate))
+        (Jet [N]
+            value = e
+            grad = (map u {fn |ui : f64 -> f64| (* (neg two_k) (* ui e))})
+            hessian = (add_matrices
+                (outer (* e (* two_k two_k)) u)
+                (map (identity [N]) {fn |row : [Array f64 N] -> [Array f64 N]|
+                    (map row {fn |x : f64 -> f64| (* (neg (* two_k e)) x)})}))))}})
+
+(define sum_heights = {fn [forall (N : usize)] |first : [[Coord N] -> [Jet N]] second : [[Coord N] -> [Jet N]] -> [[Coord N] -> [Jet N]]|
+    {fn |p : [Coord N] -> [Jet N]| (+ (first p) (second p))}})
+
+;;; 5 the metric
+
+(struct [Metric (N : usize)] |entries : [Array [Array f64 N] N]|)
+
+;: g_ij = delta_ij + f_i f_j, the metric a graph inherits from R^(N+1).
+(define metric_at = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] p : [Coord N] -> [Metric N]|
+    (Metric [N] entries = (add_matrices (identity [N]) (outer 1.0 (Jet.grad (height p)))))})
+
+(define inner = {fn [forall (N : usize)] |g : [Metric N] v : [Tangent N] w : [Tangent N] -> f64|
+    (dot (times_matrix g.entries v.components) w.components)})
+
+(define norm = {fn [forall (N : usize)] |g : [Metric N] v : [Tangent N] -> f64| (sqrt (inner g v v))})
+
+(define flat = {fn [forall (N : usize)] |g : [Metric N] v : [Tangent N] -> [Covector N]|
+    (Covector [N] components = (times_matrix g.entries v.components))})
+
+;: Raises the index: solves g v = form by conjugate gradients, which is
+;: exact, up to rounding, after N steps for a metric. In 2D tsc_main/src/main.tsc
+;: inverts g by its determinant; in N dimensions that formula is gone.
+(define sharp = {fn [forall (N : usize)] |g : [Metric N] form : [Covector N] -> [Tangent N]| (do
+    (let b = (Tangent [N] components = form.components))
+    (loop |
+        i         : usize = 0
+        x         : [Tangent N] = (scale b 0.0)
+        residual  : [Tangent N] = b
+        direction : [Tangent N] = b
+        -> [Tangent N]|
+        (do
+            (let rr = (dot residual.components residual.components))
+            (if (or (== i (value_of [N])) (== rr 0.0))
+                x
+                (do
+                    (let g_direction = (Tangent [N] components = (times_matrix g.entries direction.components)))
+                    (let alpha = (/ rr (dot direction.components g_direction.components)))
+                    (let next_residual = (+ residual (scale g_direction (neg alpha))))
+                    (let beta = (/ (dot next_residual.components next_residual.components) rr))
+                    (recur
+                        i = (+ i 1_usize)
+                        x = (+ x (scale direction alpha))
+                        residual = next_residual
+                        direction = (+ next_residual (scale direction beta))))))))})
+
+;;; 6 one-forms and vector fields
+
+(define differential = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] -> [[Coord N] -> [Covector N]]|
+    {fn |p : [Coord N] -> [Covector N]| (Covector [N] components = (Jet.grad (height p)))}})
+
+(define gradient_field = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] -> [[Coord N] -> [Tangent N]]|
+    {fn |p : [Coord N] -> [Tangent N]|
+        (sharp (metric_at height p) ({differential height} p))}})
+
+;;; 7 the connection
+
+;: Gamma^k_ij, indexed k, then i, then j.
+(struct [Christoffel (N : usize)] |symbols : [Array [Array [Array f64 N] N] N]|)
+
+;: For a graph, Gamma^k_ij = f_k f_ij / W, where W = 1 + |grad f|^2, in
+;: every dimension.
+(define christoffel_at = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] p : [Coord N] -> [Christoffel N]| (do
+    (let j = (height p))
+    (let w = (+ 1.0 (dot j.grad j.grad)))
+    (Christoffel [N] symbols = (map j.grad {fn |f_k : f64 -> [Array [Array f64 N] N]|
+        (map j.hessian {fn |row : [Array f64 N] -> [Array f64 N]|
+            (map row {fn |f_ij : f64 -> f64| (/ (* f_k f_ij) w)})})})))})
+
+;: Gamma(u, v): component k is Gamma^k_ij u^i v^j.
+(define connection_term = {fn [forall (N : usize)] |c : [Christoffel N] u : [Tangent N] v : [Tangent N] -> [Tangent N]|
+    (Tangent [N] components = (map c.symbols {fn |gamma_k : [Array [Array f64 N] N] -> f64|
+        (dot u.components (times_matrix gamma_k v.components))}))})
+
+;;; 8 parallel transport
+
+(struct [Curve (N : usize)] |
+    at       : [f64 -> [Coord N]]
+    velocity : [f64 -> [Tangent N]]|)
+
+(define segment = {fn [forall (N : usize)] |from : [Coord N] to : [Coord N] -> [Curve N]| (do
+    (let along = (zip to.components from.components - [f64]))
+    (Curve [N]
+        at = {fn |t : f64 -> [Coord N]| (Coord [N] components =
+            (zip from.components along {fn |a : f64 d : f64 -> f64| (+ a (* t d))}))}
+        velocity = {fn |_ : f64 -> [Tangent N]| (Tangent [N] components = along)}))})
+
+(define transport_rate = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] curve : [Curve N] t : f64 v : [Tangent N] -> [Tangent N]|
+    (scale (connection_term (christoffel_at height (curve.at t)) (curve.velocity t) v) -1.0)})
+
+;: One step of the fourth-order Runge-Kutta method, written with + and
+;: scale.
+(define transport_step = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] curve : [Curve N] t : f64 step : f64 v : [Tangent N] -> [Tangent N]| (do
+    (let half = (/ step 2.0))
+    (let k1 = (transport_rate height curve t v))
+    (let k2 = (transport_rate height curve (+ t half) (+ v (scale k1 half))))
+    (let k3 = (transport_rate height curve (+ t half) (+ v (scale k2 half))))
+    (let k4 = (transport_rate height curve (+ t step) (+ v (scale k3 step))))
+    (+ v (scale (+ (+ k1 k4) (scale (+ k2 k3) 2.0)) (/ step 6.0))))})
+
+;: Carries v along a curve in a whole number of steps, counted by a u32.
+(define transport = {fn [forall (N : usize)] |height : [[Coord N] -> [Jet N]] curve : [Curve N] start : [Tangent N] steps : u32 = 400 -> [Tangent N]| (do
+    (let step = (/ 1.0 (to_f64 steps)))
+    (loop |i : u32 = 0 v : [Tangent N] = start -> [Tangent N]|
+        (if (< i steps)
+            (recur i = (+ i 1_u32) v = (transport_step height curve (* (to_f64 i) step) step v))
+            v)))})
+
+(define transport_along = {fn [forall (N : usize) (P : usize)] |height : [[Coord N] -> [Jet N]] path : [Array [Curve N] P] start : [Tangent N] -> [Tangent N]|
+    (fold path start {fn |v : [Tangent N] curve : [Curve N] -> [Tangent N]| (transport height curve v)})})
+
+;;; 9 the program
+
+(define vector_text = {fn [forall (N : usize)] |v : [Tangent N] -> string|
+    (fold (map v.components to_string [f64]) "" {fn |text : string x : string -> string|
+        (if (== text "") x (+ (+ text ", ") x))})})
+
+(define main = {fn |-> Unit| (do
+    ;; N = 2: the two hills of tsc_main/src/main.tsc
+    (let terrain = {sum_heights
+        {bump 3.0 0.3 (Coord components = (array 2.0 1.0))}
+        {bump 2.0 0.2 (Coord components = (array -2.0 -2.0))}})
+    (let p = (Coord components = (array 1.0 0.0)))
+    (let g = (metric_at terrain p))
+    (let up = ({gradient_field terrain} p))
+    (print (`2D: grad f = (${v})` (vector_text up)))
+        ; tsc_main/src/main.tsc: grad f = 0.33584... d/dx + 0.36049... d/dy
+    (let corners = (array
+        (Coord components = (array 1.0 0.0))
+        (Coord components = (array 3.0 0.0))
+        (Coord components = (array 3.0 2.0))
+        (Coord components = (array 1.0 2.0))))
+    (let square = (array
+        (segment corners.0 corners.1)
+        (segment corners.1 corners.2)
+        (segment corners.2 corners.3)
+        (segment corners.3 corners.0)))
+    (let east = (Tangent components = (array 1.0 0.0)))
+    (let finish = (transport_along terrain square east))
+    (print (`2D: d/dx comes back as (${v})` (vector_text finish)))
+        ; tsc_main/src/main.tsc: -1.07734... d/dx + 0.61882... d/dy
+    (print (`2D: length before ${a}, after ${b}` (to_string (norm g east)) (to_string (norm g finish))))
+
+    ;; N = 3: one hill over R^3, and the same functions
+    (let hill = {bump 3.0 0.3 (Coord components = (array 0.5 0.5 0.5))})
+    (let q = (Coord components = (array 0.0 0.0 0.0)))
+    (let loop_3d = (array
+        (segment q (Coord components = (array 1.0 0.0 0.0)))
+        (segment (Coord components = (array 1.0 0.0 0.0)) (Coord components = (array 1.0 1.0 1.0)))
+        (segment (Coord components = (array 1.0 1.0 1.0)) q)))
+    (let start = (Tangent components = (array 0.0 0.0 1.0)))
+    (let end = (transport_along hill loop_3d start))
+    (let g_3d = (metric_at hill q))
+    (print (`3D: grad f = (${v})` (vector_text ({gradient_field hill} q))))
+    (print (`3D: d/dz comes back as (${v})` (vector_text end)))
+    (print (`3D: length before ${a}, after ${b}` (to_string (norm g_3d start)) (to_string (norm g_3d end)))))})

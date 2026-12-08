@@ -1,0 +1,92 @@
+;;;; the surface and chart of snippets/tsc_main/src/main.tsc, cut down to match chart.rs
+;
+; Only what is needed to print the chart lines that snippets/rust/chart.rs
+; prints, in the same order and with the same names, for the article's
+; section 4. Like chart.rs it has no doc comments. Run:
+;
+;   tsym run snippets/tsc_chart
+;
+; The one part chart.rs does not need is exp: Rust has f64::exp, and TSC
+; has no exp by name, so it is one line over the built-in powf.
+
+;!! allow missing_doc
+
+(struct Coord |x : f64 y : f64|)
+
+(struct Ambient |x : f64 y : f64 z : f64|)
+
+(struct Tangent |along_x : f64 along_y : f64|)
+
+(struct Jet |value : f64 dx : f64 dy : f64 dxx : f64 dxy : f64 dyy : f64|)
+
+(define square = {fn |x : f64 -> f64| (* x x)})
+
+(impl [Add Jet]
+    + = {fn |a : Jet b : Jet -> Jet|
+        (Jet
+            value = (+ a.value b.value)
+            dx = (+ a.dx b.dx)
+            dy = (+ a.dy b.dy)
+            dxx = (+ a.dxx b.dxx)
+            dxy = (+ a.dxy b.dxy)
+            dyy = (+ a.dyy b.dyy))})
+
+;; exp, which Rust has as f64::exp: e to the power x, by the built-in powf
+(define exp = {fn |x : f64 -> f64| (powf 2.718281828459045 x)})
+
+;;; section 3, the surface
+
+(define bump = {fn |amplitude : f64 rate : f64 center : Coord -> [Coord -> Jet]|
+    {fn |p : Coord -> Jet| (do
+        (let u = (- p.x center.x))
+        (let w = (- p.y center.y))
+        (let e = (* amplitude (exp (* (neg rate) (+ (square u) (square w))))))
+        (let two_k = (* 2.0 rate))
+        (let four_k_squared = (square two_k))
+        (Jet
+            value = e
+            dx = (* (neg two_k) (* u e))
+            dy = (* (neg two_k) (* w e))
+            dxx = (* e (- (* four_k_squared (square u)) two_k))
+            dxy = (* e (* four_k_squared (* u w)))
+            dyy = (* e (- (* four_k_squared (square w)) two_k))))}})
+
+(define sum_heights = {fn |first : [Coord -> Jet] second : [Coord -> Jet] -> [Coord -> Jet]|
+    {fn |p : Coord -> Jet| (+ (first p) (second p))}})
+
+(define terrain : [Coord -> Jet] = {sum_heights
+    {bump 3.0 0.3 (Coord x = 2.0 y = 1.0)}
+    {bump 2.0 0.2 (Coord x = -2.0 y = -2.0)}})
+
+;;; section 4, the chart
+
+(struct Chart |
+    name   : string
+    point  : [Coord -> Ambient]
+    coords : [Ambient -> Coord]
+    push   : [Coord Tangent -> Ambient]|)
+
+(define graph_chart = {fn |height : [Coord -> Jet] -> Chart|
+    (Chart
+        name = "the graph chart"
+        point = {fn |p : Coord -> Ambient| (Ambient x = p.x y = p.y z = (Jet.value (height p)))}
+        coords = {fn |q : Ambient -> Coord| (Coord x = q.x y = q.y)}
+        push = {fn |p : Coord v : Tangent -> Ambient| (do
+            (let j = (height p))
+            (Ambient
+                x = v.along_x
+                y = v.along_y
+                z = (+ (* j.dx v.along_x) (* j.dy v.along_y))))})})
+
+(define main = {fn |-> Unit| (do
+    (let chart = (graph_chart terrain))
+    (let p = (Coord x = 1.0 y = 0.0))
+
+    (print (`chart: ${name}` chart.name))
+    (let q = (chart.point p))
+    (print (`(1, 0) names the point (${x}, ${y}, ${z})` (to_string q.x) (to_string q.y) (to_string q.z)))
+    (let back = (chart.coords q))
+    (print (`whose coordinates are (${x}, ${y})` (to_string back.x) (to_string back.y)))
+    (let east = (Tangent along_x = 1.0 along_y = 0.0))
+    (let arrow = (chart.push p east))
+    (print (`d/dx is the arrow (${x}, ${y}, ${z}) in R^3` (to_string arrow.x) (to_string arrow.y) (to_string arrow.z))))})

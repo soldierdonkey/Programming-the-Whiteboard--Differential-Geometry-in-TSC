@@ -1,0 +1,162 @@
+;;;; the surface and chart of tsc_main/src/main.tsc, cut down to match chart.rs
+;
+; Only what is needed to print the chart lines that snippets/rust/chart.rs
+; prints, in the same order and with the same names, for the article's
+; section 4. Every declaration is documented, as TSC asks by default. Run:
+;
+;   tsym test snippets/tsc_chart_documented
+;
+; The one part chart.rs does not need is exp: Rust has f64::exp, and TSC
+; has no exp by name, so it is one line over the built-in powf.
+
+;:: The surface and chart of tsc_main/src/main.tsc, cut down to match chart.rs.
+
+;: A point of M, named by its coordinates in a chart.
+;: field x: the first coordinate
+;: field y: the second coordinate
+(struct Coord |x : f64 y : f64|)
+
+;: A point or an arrow in R^3, the space M sits in.
+;: field x: the first coordinate
+;: field y: the second coordinate
+;: field z: the height
+(struct Ambient |x : f64 y : f64 z : f64|)
+
+;: A tangent vector of M, in a chart's basis: along_x times d/dx plus
+;: along_y times d/dy.
+;: field along_x: the component along d/dx
+;: field along_y: the component along d/dy
+(struct Tangent |along_x : f64 along_y : f64|)
+
+;: The value of a height function at a point, with its first and second
+;: partial derivatives there.
+;: field value: the height
+;: field dx: the first derivative along x
+;: field dy: the first derivative along y
+;: field dxx: the second derivative along x
+;: field dxy: the mixed second derivative, along x and y
+;: field dyy: the second derivative along y
+(struct Jet |value : f64 dx : f64 dy : f64 dxx : f64 dxy : f64 dyy : f64|)
+
+;: Returns x squared.
+;: param x: the number to square
+;: returns: x times x
+;: example main:
+;:   (square 3.0)  ; returns: 9.0
+(define square = {fn |x : f64 -> f64| (* x x)})
+
+(impl [Add Jet]
+    + = {fn |a : Jet b : Jet -> Jet|
+        (Jet
+            value = (+ a.value b.value)
+            dx = (+ a.dx b.dx)
+            dy = (+ a.dy b.dy)
+            dxx = (+ a.dxx b.dxx)
+            dxy = (+ a.dxy b.dxy)
+            dyy = (+ a.dyy b.dyy))})
+
+;: Returns e to the power x, by the built-in powf. Rust has it as f64::exp.
+;: param x: the exponent
+;: returns: e^x
+;: example main:
+;:   (exp 0.0)  ; returns: 1.0
+(define exp = {fn |x : f64 -> f64| (powf 2.718281828459045 x)})
+
+;;; section 3, the surface
+
+;: Returns a Gaussian hill, as a height function with its derivatives.
+;: param amplitude: the height of the top
+;: param rate: how fast the hill falls away; the larger, the narrower
+;: param center: the coordinates of the top
+;: returns: the function that takes p to
+;: amplitude e^(-rate |p - center|^2), with its derivatives
+;: example main:
+;:   (let top = (Coord x = 2.0 y = 1.0))
+;:   (Jet.value ({bump 3.0 0.3 top} top))  ; returns: 3.0
+(define bump = {fn |amplitude : f64 rate : f64 center : Coord -> [Coord -> Jet]|
+    {fn |p : Coord -> Jet| (do
+        (let u = (- p.x center.x))
+        (let w = (- p.y center.y))
+        (let e = (* amplitude (exp (* (neg rate) (+ (square u) (square w))))))
+        (let two_k = (* 2.0 rate))
+        (let four_k_squared = (square two_k))
+        (Jet
+            value = e
+            dx = (* (neg two_k) (* u e))
+            dy = (* (neg two_k) (* w e))
+            dxx = (* e (- (* four_k_squared (square u)) two_k))
+            dxy = (* e (* four_k_squared (* u w)))
+            dyy = (* e (- (* four_k_squared (square w)) two_k))))}})
+
+;: Returns the sum of two height functions.
+;: param first: one height function
+;: param second: the other
+;: returns: the function that takes p to first(p) + second(p), with the
+;: derivatives added too
+;: example main:
+;:   (Jet.value ({sum_heights terrain terrain} (Coord x = 0.0 y = 0.0)))  ; type: f64
+(define sum_heights = {fn |first : [Coord -> Jet] second : [Coord -> Jet] -> [Coord -> Jet]|
+    {fn |p : Coord -> Jet| (+ (first p) (second p))}})
+
+;: The height function f of M: a hill 3 high over (2, 1), and one 2 high
+;: over (-2, -2).
+;: param 1: the point to measure at
+;: returns: f at that point, with its derivatives
+;: example main:
+;:   (Jet.value (terrain (Coord x = 2.0 y = 1.0)))  ; type: f64
+(define terrain : [Coord -> Jet] = {sum_heights
+    {bump 3.0 0.3 (Coord x = 2.0 y = 1.0)}
+    {bump 2.0 0.2 (Coord x = -2.0 y = -2.0)}})
+
+;;; section 4, the chart
+
+;: A chart of M: it names each point of a part of M by two coordinates.
+;: field name: what the chart is called, for printing
+;: field point: the point of M with the given coordinates
+;: field coords: the coordinates of a point of M
+;: field push: the chart's differential: the arrow in R^3 that a tangent
+;: vector at the given point stands for
+(struct Chart |
+    name   : string
+    point  : [Coord -> Ambient]
+    coords : [Ambient -> Coord]
+    push   : [Coord Tangent -> Ambient]|)
+
+;: Returns the chart of a graph surface that names each point by the point
+;: of the plane straight below it.
+;: param height: the height function whose graph is the surface
+;: returns: the chart that names (x, y, height(x, y)) by (x, y)
+;: example main:
+;:   (let chart = (graph_chart terrain))
+;:   (chart.coords (chart.point (Coord x = 1.0 y = 2.0)))  ; returns: (main::Coord x = 1.0 y = 2.0)
+(define graph_chart = {fn |height : [Coord -> Jet] -> Chart|
+    (Chart
+        name = "the graph chart"
+        point = {fn |p : Coord -> Ambient| (Ambient x = p.x y = p.y z = (Jet.value (height p)))}
+        coords = {fn |q : Ambient -> Coord| (Coord x = q.x y = q.y)}
+        push = {fn |p : Coord v : Tangent -> Ambient| (do
+            (let j = (height p))
+            (Ambient
+                x = v.along_x
+                y = v.along_y
+                z = (+ (* j.dx v.along_x) (* j.dy v.along_y))))})})
+
+;: Prints the chart's point, coordinates and differential at (1, 0).
+;: returns: ()
+;: example main:
+;:   (main)  ; prints: chart: the graph chart
+;:           ;       : (1, 0) names the point (1.0, 0.0, 1.7949820647107473)
+;:           ;       : whose coordinates are (1.0, 0.0)
+;:           ;       : d/dx is the arrow (1.0, 0.0, 0.8096043572548464) in R^3
+(define main = {fn |-> Unit| (do
+    (let chart = (graph_chart terrain))
+    (let p = (Coord x = 1.0 y = 0.0))
+
+    (print (`chart: ${name}` chart.name))
+    (let q = (chart.point p))
+    (print (`(1, 0) names the point (${x}, ${y}, ${z})` (to_string q.x) (to_string q.y) (to_string q.z)))
+    (let back = (chart.coords q))
+    (print (`whose coordinates are (${x}, ${y})` (to_string back.x) (to_string back.y)))
+    (let east = (Tangent along_x = 1.0 along_y = 0.0))
+    (let arrow = (chart.push p east))
+    (print (`d/dx is the arrow (${x}, ${y}, ${z}) in R^3` (to_string arrow.x) (to_string arrow.y) (to_string arrow.z))))})
